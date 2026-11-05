@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenJoinCut",
+  "version": "0.2.0",
+  "identifier": "com.openjoincut.desktop",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "OpenJoinCut",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ],
+    "resources": [],
+    "shortDescription": "开源视频剪切/合并工具",
+    "longDescription": "OpenJoinCut — 基于 FFmpeg 的开源视频剪切与合并工具，支持异规格合并与帧精确切割。"
+  }
+}

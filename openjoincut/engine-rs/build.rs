@@ -1,0 +1,23 @@
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let prefix = std::env::var("FFMPEG_PREFIX").unwrap_or_else(|_| {
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            "/opt/homebrew".into()
+        } else {
+            "/usr/local".into()
+        }
+    });
+    cc::Build::new()
+        .file("native/direct_concat.c")
+        .include(format!("{prefix}/include"))
+        .flag("-std=c11")
+        .compile("ob_direct_concat");
+    println!("cargo:rustc-link-search=native={prefix}/lib");
+    for lib in ["avformat", "avcodec", "avutil"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+    println!("cargo:rerun-if-changed=native/direct_concat.c");
+    println!("cargo:rerun-if-env-changed=FFMPEG_PREFIX");
+}

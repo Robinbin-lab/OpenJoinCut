@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OpenJoinCut</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="titlebar">
+  <button type="button" class="hamburger" id="btnHome" title="主菜单" aria-haspopup="menu">☰</button>
+  <div class="brand">OpenJoinCut</div>
+  <div class="unreg" id="hwBadge">CPU</div>
+  <span id="projectName" class="project-name">未命名工程</span>
+  <div class="spacer"></div>
+  <nav class="history-tools" aria-label="编辑历史"><button type="button" class="btn-mini" id="editUndo" disabled title="撤销 (⌘Z)">撤销</button><button type="button" class="btn-mini" id="editRedo" disabled title="重做 (⌘⇧Z)">重做</button></nav>
+  <nav class="project-tools" aria-label="工程">
+    <button type="button" class="btn-mini" id="projectRecent" title="最近工程与恢复副本">最近</button>
+    <button type="button" class="btn-mini" id="projectNew" title="新建工程 (⌘N)">新建</button>
+    <button type="button" class="btn-mini" id="projectOpen" title="打开工程 (⌘⇧O)">打开工程</button>
+    <button type="button" class="btn-mini" id="projectSave" title="保存工程 (⌘S)">保存工程</button>
+    <button type="button" class="btn-mini" id="projectSaveAs" title="工程另存为 (⌘⌥S)">另存为</button>
+  </nav>
+  <span id="recoveryStatus" class="recovery-status" role="status"></span>
+  <span class="version">0.2 · Mac Beta</span>
+  <button type="button" class="tbtn" title="打开输出目录" id="tbFolder">📁</button>
+
+</div>
+
+<div class="body">
+  <!-- 首页模式选择 -->
+  <div class="home" id="home">
+    <div>
+      <div class="modes">
+        <button type="button" class="mode" id="modeCut"><div class="ic">✂</div><div class="lb">剪切</div><small>截取片段 · 分割文件</small></button>
+        <button type="button" class="mode" id="modeJoin"><div class="ic">⇥⇤</div><div class="lb">拼接</div><small>多个视频合并为一个</small></button>
+      </div>
+      <div class="tip">选择您想要使用的编辑模式。</div>
+      <div id="homeRecent" class="home-recent" aria-label="最近工程"></div>
+    </div>
+  </div>
+
+  <div class="rail">
+    <button type="button" class="ico" id="railHome" aria-label="首页" title="首页">🏠</button>
+    <button type="button" class="ico" id="railCut" title="剪切（截取 / 分割）">✂</button>
+    <button type="button" class="ico" id="railJoin" title="拼接">⇥⇤</button>
+    <button type="button" class="ico" id="btnSettings" title="设置 (F5)">⚙</button>
+    <div class="spacer"></div>
+
+  </div>
+
+  <section class="listpane" id="listpane">
+    <div class="panehead">
+      <span id="listTitle">拼接列表</span>
+      <span class="spacer"></span>
+      <span class="total" id="listTotal"></span>
+    </div>
+    <div class="edit-method hide" id="editMethod">
+      <div class="edit-method-row">
+        <span>剪切方式</span>
+        <div class="edit-method-options" role="group" aria-label="剪切方式">
+          <button type="button" id="editCut" aria-pressed="true" aria-describedby="editMethodHint">截取</button>
+          <button type="button" id="editSplit" aria-pressed="false" aria-describedby="editMethodHint">分割</button>
+        </div>
+      </div>
+      <p id="editMethodHint">选取需要的区间，导出一个视频</p>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="listfoot">
+      <button type="button" class="nav" id="btnSelAll" title="选择第一个素材">☰</button>
+      <button type="button" class="nav" id="btnClearAll" title="关闭所有文件 (F4)">🗑</button>
+      <span class="spacer"></span>
+      <button class="addseg hide" id="btnAddSeg">添加分段</button>
+      <button class="addseg hide" id="btnSegWhole" title="把整段视频作为一个分段">整段</button>
+      <button class="addseg hide" id="btnSegClear" title="清空所有分段">清空</button>
+      <button type="button" class="nav" id="movePrev" title="将选中素材向前移动"></button>
+      <button type="button" class="nav" id="moveNext" title="将选中素材向后移动"></button>
+      <button type="button" class="nav hide" id="navPrev" title="上一个素材">‹</button>
+      <button type="button" class="nav hide" id="navNext" title="下一个素材">›</button>
+    </div>
+  </section>
+
+  <div class="pane-divider" id="paneDivider" role="separator" tabindex="0" aria-label="调整文件区与画面区比例" aria-orientation="vertical" aria-controls="listpane previewpane" aria-valuemin="20" aria-valuemax="80" aria-valuenow="40" title="拖动调整左右比例；双击恢复 40:60"></div>
+
+  <section class="previewpane" id="previewpane">
+    <div class="ptitle">
+      <span class="preview-label">预览</span>
+      <span class="name" id="curName">未选择文件</span>
+      <button type="button" class="btn-mini" id="pictureOpen">画面调整</button>
+      <button type="button" class="tb" id="btnFrameBack" title="上一帧（,）"></button>
+      <button type="button" class="tb" id="btnFrameNext" title="下一帧（.）"></button>
+      <button type="button" class="tb" id="btnSnap" title="截图 (Ctrl+C)">📷</button>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="onboard" id="onboard">
+        <h2>OpenJoinCut <b id="onboardMode">拼接</b></h2>
+        <div class="steps">
+          <div class="step"><div class="ic">📂</div><div class="lb">打开文件</div></div>
+          <div class="step"><div class="ar">›</div></div>
+          <div class="step"><div class="ic">➕</div><div class="lb" id="onboardStep2">添加文件</div></div>
+          <div class="step"><div class="ar">›</div></div>
+          <div class="step"><div class="ic">✅</div><div class="lb">点击开始</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="transport">
+      <span class="tc" id="timecode">00:00:00.00 / 00:00:00.00</span>
+      <span class="spacer"></span>
+      <button type="button" class="tb" id="btnFirst" title="定位到开始">⏮</button>
+      <button type="button" class="tb" id="btnPlay" title="播放/暂停（空格键）">▶</button>
+      <button type="button" class="tb" id="btnStop" title="停止并返回当前素材开头">■</button>
+      <button type="button" class="tb" id="btnLast" title="定位到结尾">⏭</button>
+      <span class="vol">
+        <button type="button" class="tb" id="btnMute" title="静音 / 恢复声音">🔊</button>
+        <div class="volbar" id="volbar" title="音量"><i id="volfill"></i></div>
+      </span>
+    </div>
+
+    <!-- 分段进度条：每个文件一段，当前文件高亮 -->
+    <div class="seekwrap">
+      <div class="seekbar" id="seek" tabindex="0" role="slider" aria-label="视频总时间轴" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true" title="点击或拖动定位；左右方向键微调">
+        <div class="segs" id="seekSegs"></div>
+        <div class="head" id="seekHead"></div>
+      </div>
+      <div class="seek-markers" id="seekMarkers" aria-label="视频接缝"></div>
+      <output class="seek-tip hide" id="seekTip" aria-hidden="true"></output>
+    </div>
+
+    <div class="cut-range hide" id="cutRange">
+      <label for="markInInput">入点</label><input type="text" id="markInInput" placeholder="00:00:00.000" inputmode="decimal" aria-label="截取入点，秒或时分秒">
+      <label for="markOutInput">出点</label><input type="text" id="markOutInput" placeholder="视频结尾" inputmode="decimal" aria-label="截取出点，秒或时分秒">
+      <span id="rangeHint" role="status">标记入／出点后添加区间</span>
+    </div>
+    <div class="seglist" id="seglist" aria-label="待导出的截取区间"></div>
+
+    <!-- 分割模式：分割方式控制条 -->
+    <div class="splitbar hide" id="splitbar">
+      <label for="splitBy">分割方式</label>
+      <select id="splitBy" style="width:112px">
+        <option value="count">按段数</option>
+        <option value="duration">按时长</option>
+        <option value="size">按大小（估算）</option>
+      </select>
+      <input type="number" id="splitValue" aria-label="分割数量或长度" value="2" min="1" step="1" style="width:92px" />
+      <span id="splitUnit" style="color:#8b95a7">段</span>
+      <span class="spacer"></span>
+      <span id="splitInfo" style="color:#9aa5b8">—</span>
+    </div>
+
+    <div class="segrow">
+      <button type="button" class="tb" id="segPrev" title="上一个素材（左方向键）">⏮</button>
+      <button type="button" class="tb" id="segNext" title="下一个素材（右方向键）">⏭</button>
+      <span class="segtime" id="segTime">00:00:00.00 / 00:00:00.00</span>
+      <span class="spacer"></span>
+      <span class="fname" id="segName"></span>
+      <span class="spacer"></span>
+      <button type="button" class="tb hide" id="btnMarkIn" title="标记入点 [">[</button>
+      <button type="button" class="tb hide" id="btnMarkOut" title="标记出点 ]">]</button>
+      <button type="button" class="tb" id="segPlay" title="播放/暂停当前素材">[▶]</button>
+      <button type="button" class="tb" id="segStop" title="停止当前素材">[■]</button>
+    </div>
+  </section>
+</div>
+
+<div class="bottombar">
+  <button class="sq" id="btnOpen" title="打开文件 (F2, Ctrl+O)">打开视频</button>
+  <button class="sq" id="btnAddMore" title="添加更多视频">添加视频</button>
+  <span class="hint" id="status" role="status" aria-live="polite">选择模式后添加视频</span>
+  <button class="btn-start" id="btnStart" disabled title="开始 (Ctrl+Enter)">开始</button>
+  <button class="btn-cancel" id="btnCancel" hidden>取消</button>
+</div>
+
+<dialog role="dialog" aria-modal="true" id="dlg" aria-labelledby="dialogTitle">
+  <form method="dialog">
+    <div class="dlg-head">
+      <span class="b">OpenJoinCut</span><span id="dialogTitle">输出设置</span>
+      <span class="dialog-steps" aria-hidden="true"><i class="current" id="settingsStep"></i><i id="progressStep"></i></span>
+      <span class="spacer"></span>
+      <button type="button" class="x" id="dlgClose">✕</button>
+    </div>
+    <div class="dlg-body" id="exportSettings">
+
+      <div class="frow" style="padding-top:12px">
+        <label>模式</label>
+        <div class="seg grow">
+          <button type="button" id="mFast" disabled>高速模式<small id="fastState">请先选择视频</small></button>
+          <button type="button" id="mEnc">编码模式<small>重新编码</small></button>
+          <button type="button" id="mAuto" class="on">智能模式<small id="smartState">等待分析</small></button>
+        </div>
+      </div>
+      <div class="sub" id="modeHint">拼接优先无损、需要时转码；截取和分割按帧精确编码</div>
+
+      <div class="frow">
+        <label for="qFormat">文件格式</label>
+        <select id="qFormat" class="grow">
+          <option value="mp4">MP4</option>
+          <option value="mkv">MKV（Matroska）</option>
+          <option value="mov">MOV（QuickTime）</option>
+        </select>
+      </div>
+
+      <div class="frow">
+        <label>关于视频</label>
+        <div class="grow readonly" id="vidInfo">—</div>
+      </div>
+      <div class="frow">
+        <label>关于音频</label>
+        <div class="grow readonly" id="audInfo">—</div>
+      </div>
+      <div class="sectitle">输出</div>
+      <div class="frow">
+        <label for="outName">文件名</label>
+        <input type="text" id="outName" class="grow" placeholder="自动使用第一个文件的完整名称" />
+      </div>
+      <div class="frow">
+        <label for="outDir">文件夹</label>
+        <input type="text" id="outDir" class="grow" placeholder="(源文件夹)" />
+        <button type="button" class="btn-mini" id="btnPickOut" title="选择输出文件和位置">浏览…</button>
+        <button type="button" class="btn-mini" id="btnOpenOut">打开</button>
+      </div>
+
+      <section id="bframePanel" class="timing-panel hide" aria-label="B 帧与时间戳检测">
+        <div class="timing-heading"><b>B 帧与时间戳检测</b><span id="bframeStatus" role="status" aria-live="polite">等待检测</span></div>
+        <label class="timing-option"><input type="checkbox" id="repairBframes" disabled> 修复已检测到的 B 帧时间戳异常</label>
+        <p id="bframeHint">B 帧本身是正常的编码方式。</p>
+        <details><summary>检测详情与范围</summary><ul id="bframeFiles"></ul>
+          <p>首版检测 H.264 前 128 帧中已验证的显示时间戳异常；抽检通过不代表全片没有其他问题。勾选修复后，导出时会继续逐包校验，不符合规则则停止。</p>
+        </details>
+      </section>
+
+      <details class="settings-details" id="encodingSettings"><summary>编码设置 <span id="encodingSummary">保持原始规格</span></summary>
+      <div class="frow">
+        <label for="qCodec">视频编码</label>
+        <select id="qCodec" class="grow">
+          <option value="">跟随源文件</option>
+          <option value="h264">H.264 / AVC</option>
+          <option value="hevc">H.265 / HEVC</option>
+        </select>
+      </div>
+      <div class="frow">
+        <label for="qSize">尺寸</label>
+        <select id="qSize" class="grow">
+          <option value="">保持原始</option>
+          <option value="3840x2160">3840×2160 (4K)</option>
+          <option value="2560x1440">2560×1440 (2K)</option>
+          <option value="1920x1080">1920×1080</option>
+          <option value="1280x720">1280×720</option>
+          <option value="854x480">854×480</option>
+        </select>
+      </div>
+      <div class="frow">
+        <label for="qFps">帧率</label>
+        <select id="qFps" class="grow">
+          <option value="">保持原始</option>
+          <option value="24">24</option><option value="25">25</option><option value="30">30</option>
+          <option value="50">50</option><option value="60">60</option><option value="120">120</option>
+        </select>
+      </div>
+      <div class="frow">
+        <label for="quality">质量 CRF</label>
+        <input type="number" id="quality" class="grow" placeholder="留空 = 默认（21）" min="0" max="51" />
+      </div>
+
+      <div class="frow">
+        <label for="qSpeed">播放速度</label>
+        <select id="qSpeed" class="grow">
+          <option value="0.25">0.25 ×（更慢）</option>
+          <option value="0.5">0.5 ×</option>
+          <option value="1" selected>1.0 ×（原始）</option>
+          <option value="1.5">1.5 ×</option>
+          <option value="2">2.0 ×</option>
+          <option value="4">4.0 ×</option>
+          <option value="custom">自定义…</option>
+        </select>
+        <input type="number" id="speedCustom" class="grow hide" min="0.1" max="100" step="0.05" placeholder="倍率" />
+      </div>
+      <div class="sub" id="speedHint" style="display:none">变速需要重新编码，耗时较长；音频会同步变速</div>
+
+      <div class="frow">
+        <label for="abitrate">音频码率</label>
+        <input type="number" id="abitrate" class="grow" value="192" min="32" />
+      </div>
+
+      <label class="chk"><input type="checkbox" id="toneMap" /> HDR→SDR 色调映射</label>
+      <label class="chk"><input type="checkbox" id="gpuDecode" /> GPU 解码（需硬件编码器可用）</label>
+      </details>
+      <details class="settings-details" id="advancedSettings"><summary>高级与预设</summary>
+      <div class="frow">
+        <label for="ffmpegPath">ffmpeg</label>
+        <input type="text" id="ffmpegPath" class="grow" placeholder="留空 = 使用系统 PATH" />
+      </div>
+      <div class="sub" style="padding-left:84px">
+        自动检测可用的硬件编码器；不可用时使用 CPU 编码。
+      </div>
+      <div class="frow">
+        <label for="threads">编码线程</label>
+        <input type="number" id="threads" class="grow" placeholder="留空 = 自动" min="1" max="64" />
+      </div>
+      <div class="frow">
+        <label for="preset">预设</label>
+        <select id="preset" class="grow"></select>
+        <button type="button" class="btn-mini" id="btnPresetSave">保存</button>
+        <button type="button" class="btn-mini" id="btnPresetDel">删除</button>
+      </div>
+      </details>
+      <div class="after-options">      <label class="chk"><input type="checkbox" id="afterBeep" checked /> 完成后提示音</label>
+      <label class="chk"><input type="checkbox" id="afterOpen" checked /> 完成后打开输出目录</label>
+</div>
+      <input type="hidden" id="mode" value="auto" />
+      <input type="hidden" id="hw" value="auto" />
+      <input type="hidden" id="bitrate" />
+      <input type="hidden" id="tw" />
+      <input type="hidden" id="th" />
+      <input type="hidden" id="tfps" />
+    </div>
+    <div class="dlg-body job-body hide" id="exportProgress">
+      <div class="job-heading"><span id="jobIcon" class="job-icon"></span><h2 id="jobTitle" role="status">正在处理视频</h2><span class="job-badge" id="jobMode">—</span></div>
+      <div class="job-meter" id="jobMeter" role="progressbar" aria-label="导出进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div>
+      <div class="job-percent"><span id="jobStage">正在准备…</span><b id="jobPercent">0%</b></div>
+      <div class="job-stats">
+        <div><span>已用时间</span><b id="jobElapsed">00:00</b></div>
+        <div><span>预计剩余</span><b id="jobRemaining">计算中…</b></div>
+        <div><span>处理速度</span><b id="jobRate">—</b></div>
+      </div>
+      <dl class="job-info">
+        <dt>任务</dt><dd id="jobTask">—</dd>
+        <dt>关于视频</dt><dd id="jobVideo">—</dd>
+        <dt>关于音频</dt><dd id="jobAudio">—</dd>
+        <dt>文件名</dt><dd id="jobOutput">—</dd>
+        <dt>文件夹</dt><dd id="jobFolder">—</dd>
+      </dl>
+      <div class="job-message" style="white-space:pre-line" id="jobMessage" role="status"></div>
+      <div class="job-files" id="jobFiles"></div>
+    </div>
+    <div class="dlg-foot hide" id="jobFoot">
+      <button type="button" class="btn-mini hide" id="jobBack">返回设置</button>
+      <button type="button" class="btn-start" id="jobClose">取消</button>
+    </div>
+    <div class="dlg-foot" id="settingsFoot">
+      <button type="button" class="btn-start" id="dlgOk">开始</button>
+      <button type="button" class="btn-mini" id="dlgCancel">取消</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog role="dialog" aria-modal="true" id="projectDialog" aria-labelledby="projectDialogTitle">
+  <h2 id="projectDialogTitle"></h2>
+  <p id="projectDialogText"></p>
+  <div class="dlg-foot" id="projectDialogActions"></div>
+</dialog>
+
+<dialog role="dialog" aria-modal="true" id="preferencesDialog" class="preferences-dialog" aria-labelledby="preferencesTitle">
+  <form id="preferencesForm">
+    <div class="dlg-head"><span class="b" id="preferencesTitle">设置</span><span class="spacer"></span><button type="button" class="x" id="preferencesClose" aria-label="关闭设置"></button></div>
+    <div class="preferences-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" role="tab" id="prefTabGeneral" data-pref-tab="general" aria-controls="prefGeneral" aria-selected="true">常规</button>
+      <button type="button" role="tab" id="prefTabPreview" data-pref-tab="preview" aria-controls="prefPreview" aria-selected="false" tabindex="-1">预览</button>
+      <button type="button" role="tab" id="prefTabOutput" data-pref-tab="output" aria-controls="prefOutput" aria-selected="false" tabindex="-1">默认输出</button>
+      <button type="button" role="tab" id="prefTabFast" data-pref-tab="fast" aria-controls="prefFast" aria-selected="false" tabindex="-1">高速模式</button>
+    </div>
+    <div class="preferences-content">
+      <section id="prefGeneral" role="tabpanel" aria-labelledby="prefTabGeneral" data-pref-panel="general">
+        <fieldset><legend>操作提醒</legend>
+          <label class="pref-check"><input type="checkbox" id="prefOverwrite">覆盖同名输出文件前提醒</label>
+          <p class="pref-note">工程有未保存的更改时，新建、打开其他工程或退出会提示保存。</p>
+        </fieldset>
+        <fieldset><legend>任务完成后的默认行为</legend>
+          <label class="pref-check"><input type="checkbox" id="prefBeep">播放提示音</label>
+          <label class="pref-check"><input type="checkbox" id="prefOpenFolder">打开输出文件夹</label>
+          <p class="pref-note">可在每次导出的输出设置中单独调整。</p>
+        </fieldset>
+      </section>
+      <section id="prefPreview" role="tabpanel" aria-labelledby="prefTabPreview" data-pref-panel="preview" hidden>
+        <fieldset><legend>视频解码</legend>
+          <label class="pref-check"><input type="checkbox" id="prefHardware">启用硬件解码</label>
+          <p class="pref-note">使用可用的硬件解码器；不支持的素材会自动回退到软件解码。</p>
+        </fieldset>
+        <fieldset><legend>画面处理</legend>
+          <label class="pref-check"><input type="checkbox" id="prefDeinterlace">反交错（用于隔行视频）</label>
+          <p class="pref-note">这两项仅影响预览，点击“确定”后应用；导出参数在输出设置中调整。</p>
+        </fieldset>
+      </section>
+      <section id="prefOutput" role="tabpanel" aria-labelledby="prefTabOutput" data-pref-panel="output" hidden>
+        <p class="pref-note pref-intro">默认值用于新建工程和下次启动；打开工程会使用工程中保存的参数。</p>
+        <fieldset><legend>输出文件夹</legend>
+          <label class="pref-check"><input type="checkbox" id="prefSourceFolder">保存到源文件夹</label>
+          <div class="pref-folder"><input type="text" id="prefFolder" aria-label="默认输出文件夹" placeholder="选择默认输出文件夹"><button type="button" class="btn-mini" id="prefBrowse">浏览…</button><button type="button" class="btn-mini" id="prefOpen">打开</button></div>
+        </fieldset>
+        <fieldset><legend>默认输出参数</legend>
+          <div class="pref-fields">
+            <label>处理模式<select id="prefMode"><option value="auto">智能模式（推荐）</option><option value="copy">高速模式</option><option value="encode">编码模式</option></select></label>
+            <label>文件格式<select id="prefFormat"><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="mov">MOV</option></select></label>
+          </div>
+          <details><summary>编码与音频默认值</summary>
+            <div class="pref-fields">
+              <label>视频编码<select id="prefCodec"><option value="">跟随源文件</option><option value="h264">H.264 / AVC</option><option value="hevc">H.265 / HEVC</option></select></label>
+              <label>编码器<select id="prefEncoder"><option value="auto">自动（优先硬件）</option><option value="cpu">CPU</option></select></label>
+              <label>宽度<input id="prefWidth" type="number" min="1" max="32768" placeholder="保持原始"></label>
+              <label>高度<input id="prefHeight" type="number" min="1" max="32768" placeholder="保持原始"></label>
+              <label>帧率<input id="prefFps" type="number" min="0.01" max="1000" step="any" placeholder="保持原始"></label>
+              <label>播放速度<input id="prefSpeed" type="number" min="0.1" max="100" step="any" required></label>
+              <label>质量 CRF<input id="prefQuality" type="number" min="0" max="51" placeholder="默认（21）"></label>
+              <label>视频码率（Kbps）<input id="prefBitrate" type="number" min="1" max="1000000" placeholder="自动"></label>
+              <label>音频码率（Kbps）<input id="prefAudio" type="number" min="1" max="1000000" placeholder="自动"></label>
+              <label>编码线程<input id="prefThreads" type="number" min="1" max="64" placeholder="自动"></label>
+            </div>
+            <label class="pref-check"><input type="checkbox" id="prefToneMap">HDR → SDR 色调映射（拼接）</label>
+            <label class="pref-check"><input type="checkbox" id="prefGpuDecode">导出时使用 GPU 解码（拼接）</label>
+          </details>
+          <button type="button" class="btn-mini" id="prefFromCurrent">读取当前导出参数</button>
+        </fieldset>
+        <fieldset><legend>文件命名</legend><p class="pref-note">保留第一个文件的完整名称，追加操作类型与时间。拼接示例：视频.mp4_merged_日期_时间.mp4。每次导出可以修改文件名。</p></fieldset>
+      </section>
+      <section id="prefFast" role="tabpanel" aria-labelledby="prefTabFast" data-pref-panel="fast" hidden>
+        <fieldset><legend>高速模式提醒</legend>
+          <label class="pref-check"><input type="checkbox" id="prefFastUnavailable">高速模式不可用，自动改用智能模式时提醒</label>
+          <label class="pref-check"><input type="checkbox" id="prefKeyframe">高速截取或分割前提示关键帧边界限制</label>
+          <p class="pref-note">高速模式直接拷贝音视频。截取起点会吸附到前一关键帧，结束点可能保留参考帧；需要精确切点时使用编码模式。</p>
+        </fieldset>
+        <fieldset><legend>兼容性检测</legend><p class="pref-note">自动检查编码、尺寸、帧率、音频及容器是否兼容。B 帧时间戳修复在拼接导出时检测并单独选择。</p></fieldset>
+      </section>
+    </div>
+    <p id="preferencesError" class="preferences-error" role="alert"></p>
+    <div class="dlg-foot preferences-foot"><button type="button" class="btn-mini" id="preferencesReset">恢复默认</button><span class="spacer"></span><button type="button" class="btn-mini" id="preferencesCancel">取消</button><button type="submit" class="btn-start" id="preferencesSave">确定</button></div>
+  </form>
+</dialog>
+
+<dialog role="dialog" aria-modal="true" id="informationDialog" aria-labelledby="informationTitle">
+  <div class="dlg-head"><span class="b" id="informationTitle"></span><span class="spacer"></span><button type="button" class="x" id="informationClose" aria-label="关闭"></button></div>
+  <div id="informationBody" class="information-body"></div>
+  <div class="dlg-foot"><button type="button" class="btn-mini" id="informationDone">关闭</button></div>
+</dialog>
+
+
+<dialog role="dialog" aria-modal="true" id="pictureDialog" aria-labelledby="pictureTitle">
+  <div class="dlg-head"><span class="b" id="pictureTitle">画面调整</span><span class="spacer"></span><button class="btn-mini" id="pictureCancel">取消</button></div>
+  <div class="information-body">
+    <p>应用于当前工程的全部素材、导出视频和截图。先旋转，再按旋转后的画面翻转。</p>
+    <div class="frow"><label for="pictureRotation">旋转</label><select id="pictureRotation"><option value="0">保持原方向</option><option value="90">顺时针 90°</option><option value="180">旋转 180°</option><option value="270">逆时针 90°</option></select></div>
+    <label class="chk"><input type="checkbox" id="pictureHorizontal">水平翻转</label>
+    <label class="chk"><input type="checkbox" id="pictureVertical">垂直翻转</label>
+    <p>修改画面需要重新编码；取消调整后可重新选择高速模式。设置会随工程保存，也可以撤销。</p>
+    <p id="pictureError" role="alert"></p>
+  </div><div class="dlg-foot"><button class="btn-mini" id="pictureReset">恢复原画面</button><span class="spacer"></span><button class="btn-start" id="pictureApply">应用</button></div>
+</dialog>
+<dialog role="dialog" aria-modal="true" id="segmentDialog" aria-labelledby="segmentTitle">
+  <div class="dlg-head"><span class="b" id="segmentTitle">修改截取区间</span></div>
+  <div class="information-body"><p>输入秒数或 时:分:秒.毫秒。区间按源视频时间排列，导出时依次连接。</p>
+    <div class="frow"><label for="segmentStart">开始</label><input type="text" id="segmentStart"></div><div class="frow"><label for="segmentEnd">结束</label><input type="text" id="segmentEnd"></div>
+    <p id="segmentError" role="alert"></p></div>
+  <div class="dlg-foot"><button class="btn-mini" id="segmentCancel">取消</button><button class="btn-start" id="segmentApply">应用</button></div>
+</dialog>
+<dialog role="dialog" aria-modal="true" id="recentDialog" aria-labelledby="recentTitle">
+  <div class="dlg-head"><span class="b" id="recentTitle">最近工程与恢复副本</span></div>
+  <div class="information-body" id="recentBody"></div><div class="dlg-foot"><button class="btn-mini" id="recentClose">关闭</button></div>
+</dialog>
+
+<script defer src="js/state.js"></script>
+<script defer src="js/icons.js"></script>
+<script defer src="js/output-name.js"></script>
+<script defer src="js/workspace.js"></script>
+<script defer src="js/preview.js"></script>
+<script defer src="js/layout.js"></script>
+<script defer src="js/segments.js"></script>
+<script defer src="js/bframes.js"></script>
+<script defer src="js/export.js"></script>
+<script defer src="js/settings.js"></script>
+<script defer src="js/project.js"></script>
+<script defer src="js/preferences.js"></script>
+<script defer src="js/app-menu.js"></script>
+<script defer src="js/reorder.js"></script>
+<script defer src="js/editing.js"></script>
+<script defer src="js/history.js"></script>
+<script defer src="js/recovery.js"></script>
+<script defer src="js/bootstrap.js"></script>
+
+</body>
+</html>

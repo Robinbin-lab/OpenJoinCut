@@ -1,0 +1,10 @@
+.DS_Store
+/openjoincut/target/
+/openjoincut/app/src-tauri/gen/
+/.tools/
+/artifacts/
+/dist/
+/release/
+/publish/
+__pycache__/
+*.pyc

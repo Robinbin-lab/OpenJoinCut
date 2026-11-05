@@ -1,0 +1,415 @@
+//! openjoincut-engine
+//!
+//! 智能视频合并引擎。三级策略（自动选择）：
+//!   1. `copy-concat`   全部指纹一致 → 直接复用封装（零重编码）
+//!   2. `hybrid`        多数一致 + 少量异类 → 只归一化异类，再经 MPEG-TS 拼接
+//!   3. `encode-concat` 全部不一致 → `filter_complex concat` 全量重编码
+//!
+//! Mac 同规格素材直接写出；混合处理仍使用 TS 中间态。硬件探测实际运行一帧。
+
+mod direct_concat;
+pub mod bframes;
+pub mod cancel;
+pub mod capture;
+pub mod command;
+pub mod picture;
+pub mod container;
+pub mod cut;
+pub mod fingerprint;
+pub mod hw;
+pub mod plan;
+pub mod probe;
+pub mod proc;
+pub mod split;
+pub mod timeline;
+mod workdir;
+mod output;
+
+use std::path::PathBuf;
+use std::process::Stdio;
+
+pub use cancel::CancelToken;
+pub use capture::{build_capture, capture_frame, default_capture_path, CaptureOptions, ImageFormat};
+pub use command::EncodeOptions;
+pub use container::Container;
+pub use cut::{CutMode, CutOptions, CutResult, Segment};
+pub use timeline::{render_timeline, ItemAction, TimelineItem, TimelineOptions, TimelineResult};
+pub use hw::Hardware;
+pub use plan::{FileAction, Mode, Plan, Strategy, TargetOverride};
+pub use probe::MediaInfo;
+pub use split::{compute_parts, part_path, split_file, Part, SplitBy, SplitOptions, SplitResult};
+
+#[derive(Debug)]
+pub enum MergeError {
+    Probe(probe::ProbeError),
+    Spawn(String),
+    Ffmpeg { stage: String, code: Option<i32>, stderr: String },
+    Io(String),
+    NoInputs,
+    /// 调用方通过 [`CancelToken`] 主动取消
+    Cancelled,
+}
+
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MergeError::Probe(e) => write!(f, "{e}"),
+            MergeError::Spawn(e) => write!(f, "进程启动失败: {e}"),
+            MergeError::Ffmpeg { stage, code, stderr } => {
+                let code = match code {
+                    Some(c) => format!("退出码 {c}"),
+                    None => "被终止".to_string(),
+                };
+                write!(f, "{stage} 失败（{code}）\n{}", tail(stderr, 3000))
+            }
+            MergeError::Io(e) => write!(f, "IO 错误: {e}"),
+            MergeError::NoInputs => write!(f, "至少需要一个输入文件"),
+            MergeError::Cancelled => write!(f, "已取消"),
+        }
+    }
+}
+
+impl std::error::Error for MergeError {}
+
+/// 取末尾约 `n` 字节，**按字符边界**截断。
+///
+/// 以前直接 `&s[len-n..]` 按字节切：stderr 里有中文路径时，切点落在多字节字符中间
+/// 会 panic，任务线程挂掉后界面永远停在「运行中」。
+fn tail(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_string();
+    }
+    let mut start = s.len() - n;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_string()
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    #[test]
+    fn tail_never_splits_multibyte_chars() {
+        // 每个汉字 3 字节，任意截断长度都不能 panic
+        let s = "逆向开发/输出目录/文件名".repeat(200);
+        for n in 1..40 {
+            let t = tail(&s, n);
+            assert!(t.len() <= n, "n={n} 结果 {} 字节", t.len());
+            assert!(s.ends_with(&t));
+        }
+    }
+
+    #[test]
+    fn ffmpeg_error_shows_plain_exit_code() {
+        let e = MergeError::Ffmpeg { stage: "concat".into(), code: Some(-2), stderr: "x".into() };
+        let msg = format!("{e}");
+        assert!(msg.contains("退出码 -2"), "{msg}");
+        assert!(!msg.contains("Some("), "{msg}");
+        let e = MergeError::Ffmpeg { stage: "concat".into(), code: None, stderr: String::new() };
+        assert!(format!("{e}").contains("被终止"));
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MergeOptions {
+    /// Explicit opt-in for the supported H.264 PTS repair. Default is false.
+    pub repair_bframes: bool,
+    pub mode: Mode,
+    pub encode: EncodeOptions,
+    /// 传给 None 表示自动探测
+    pub hardware: Option<Hardware>,
+    /// 临时目录（None → 系统临时目录）
+    pub work_dir: Option<PathBuf>,
+    pub ffprobe: Option<String>,
+    /// 目标规格覆盖（预设用）
+    pub target_override: Option<TargetOverride>,
+    /// 取消令牌
+    pub cancel: Option<CancelToken>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MergeResult {
+    pub strategy: Strategy,
+    pub output: String,
+    pub elapsed_ms: u128,
+    /// 被重编码/重封装的输入（copy 之外的动作）
+    pub transcoded: Vec<String>,
+    pub diagnostics: Option<serde_json::Value>,
+    pub plan: Plan,
+}
+
+/// 解析 ffmpeg 进度输出中的 `out_time_us=`。
+fn parse_progress(line: &str) -> Option<f64> {
+    let l = line.trim();
+    let v = l.strip_prefix("out_time_us=")?;
+    v.parse::<u64>().ok().map(|us| us as f64 / 1e6)
+}
+
+fn run_ffmpeg<F>(
+    ffmpeg: &str,
+    args: &[String],
+    stage: &str,
+    total: f64,
+    cancel: Option<&CancelToken>,
+    mut on_progress: F,
+) -> Result<(), MergeError>
+where
+    F: FnMut(f64),
+{
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(MergeError::Cancelled);
+    }
+
+    let mut child = crate::proc::command(ffmpeg)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| MergeError::Spawn(e.to_string()))?;
+
+    // stdout 行 → 进度通道（避免阻塞主循环）
+    let (tx, rx) = mpsc::channel::<f64>();
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(t) = parse_progress(&line) {
+                    if tx.send(t).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+    });
+    // stderr 单独收，同时抽干防止管道写满死锁
+    let stderr_handle = child.stderr.take().map(|se| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            for line in BufReader::new(se).lines().map_while(Result::ok) {
+                buf.push_str(&line);
+                buf.push('\n');
+            }
+            buf
+        })
+    });
+
+    let mut cancelled = false;
+    let status = loop {
+        while let Ok(t) = rx.try_recv() {
+            if total > 0.0 {
+                on_progress((t / total).clamp(0.0, 1.0));
+            }
+        }
+        if !cancelled && cancel.is_some_and(|c| c.is_cancelled()) {
+            cancelled = true;
+            let _ = child.kill();
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(e) => return Err(MergeError::Spawn(e.to_string())),
+        }
+    };
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+    if cancelled {
+        return Err(MergeError::Cancelled);
+    }
+    if !status.success() {
+        return Err(MergeError::Ffmpeg {
+            stage: stage.to_string(),
+            code: status.code(),
+            stderr,
+        });
+    }
+    Ok(())
+}
+
+/// 智能合并入口。
+pub fn smart_merge<F>(
+    ffmpeg: &str,
+    files: &[String],
+    output: &str,
+    options: &MergeOptions,
+    mut on_progress: F,
+) -> Result<MergeResult, MergeError>
+where
+    F: FnMut(f64),
+{
+    if files.is_empty() {
+        return Err(MergeError::NoInputs);
+    }
+    output::protect_inputs(output, files.iter().map(String::as_str))?;
+    let started = std::time::Instant::now();
+
+    let ffprobe = options
+        .ffprobe
+        .clone()
+        .unwrap_or_else(|| probe::ffprobe_from_ffmpeg(ffmpeg));
+
+    let mut inputs: Vec<MediaInfo> = Vec::with_capacity(files.len());
+    for f in files {
+        inputs.push(probe::probe(&ffprobe, f).map_err(MergeError::Probe)?);
+    }
+
+    let hardware = options
+        .hardware
+        .clone()
+        .unwrap_or_else(|| hw::detect(ffmpeg));
+
+    let ext = std::path::Path::new(output).extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let plan = picture::export_plan(
+        &inputs,
+        options.mode,
+        &hardware,
+        options.target_override.as_ref(),
+        options.encode.speed, options.encode.tone_map, ext, &options.encode.picture,
+    ).map_err(MergeError::Io)?;
+    let total: f64 = inputs.iter().map(|i| i.duration).sum::<f64>()
+        / command::normalize_speed(options.encode.speed);
+    let cancel = options.cancel.clone();
+
+    let work = workdir::create(options.work_dir.as_deref(), "smartmerge")?;
+
+    let mut diagnostics = None;
+    let result = (|| -> Result<Vec<String>, MergeError> {
+        let mut transcoded: Vec<String> = Vec::new();
+
+        let mut execution_plan = plan.clone();
+        let mut prepared = 0usize;
+        // Encoding does not by itself recover the lost presentation order. Repair
+        // affected inputs first, then apply the user's encoding/output settings.
+        if options.repair_bframes && plan.strategy != Strategy::CopyConcat {
+            for (idx, input) in inputs.iter().enumerate() {
+                let report = bframes::inspect(&input.file).map_err(MergeError::Io)?;
+                if report.anomaly && report.status != "repairable" {
+                    return Err(MergeError::Io("检测到当前规则无法安全修复的时间戳异常；请取消修复或更换素材".into()));
+                }
+                if report.status != "repairable" { continue; }
+                let fixed = work.join(format!("timing_{idx}.mp4")).to_string_lossy().into_owned();
+                let d = direct_concat::native(std::slice::from_ref(input), &fixed, true, cancel.as_ref(),
+                    &mut |p| on_progress(0.2 * (idx as f64 + p) / inputs.len() as f64))?
+                    .ok_or_else(|| MergeError::Io("当前素材无法无损修复；未开始转码".into()))?;
+                if d["repaired_timestamp_files"].as_u64() != Some(1) {
+                    return Err(MergeError::Io("素材检测结果已变化，请重新检测".into()));
+                }
+                execution_plan.inputs[idx] = probe::probe(&ffprobe, &fixed).map_err(MergeError::Probe)?;
+                prepared += 1;
+            }
+            diagnostics = Some(serde_json::json!({"route":"repair-then-process", "repaired_timestamp_files":prepared,
+                "detected_timestamp_files":prepared, "requires_encoding":true}));
+        }
+        let prepass = options.repair_bframes && plan.strategy != Strategy::CopyConcat;
+        let mut progress = |p: f64| on_progress(if prepass { 0.2 + 0.8 * p } else { p });
+        match plan.strategy {
+            Strategy::EncodeConcat => {
+                let args = command::build_encode_concat(&execution_plan, output, &options.encode);
+                run_ffmpeg(ffmpeg, &args, "encode-concat", total, cancel.as_ref(), &mut progress)?;
+                transcoded.extend(files.iter().cloned());
+            }
+            Strategy::CopyConcat => {
+                diagnostics = direct_concat::native(&inputs, output, options.repair_bframes, cancel.as_ref(), &mut progress)?;
+                if diagnostics.is_none() {
+                    if options.repair_bframes {
+                        return Err(MergeError::Io("当前组合无法直接无损修复，请选择编码模式后重试（将重新编码）".into()));
+                    }
+                    let args = direct_concat::command(ffmpeg, &inputs, output, &work)?;
+                    run_ffmpeg(ffmpeg, &args, "direct-concat", total, cancel.as_ref(), &mut progress)?;
+                    diagnostics = Some(serde_json::json!({"route":"concat-demuxer"}));
+                }
+            }
+            Strategy::Hybrid => {
+                let mut segments: Vec<String> = Vec::new();
+                for (idx, input) in execution_plan.inputs.iter().enumerate() {
+                    let action = plan.actions[idx];
+                    let seg = work.join(format!("seg_{idx:04}.ts"));
+                    let seg_str = seg.to_string_lossy().into_owned();
+                    let args = command::build_segment(input, &plan.target, action, &seg_str, &options.encode);
+                    run_ffmpeg(
+                        ffmpeg,
+                        &args,
+                        &format!("segment {idx} ({})", action.as_str()),
+                        total,
+                        cancel.as_ref(),
+                        &mut progress,
+                    )?;
+                    if action != FileAction::Copy {
+                        transcoded.push(files[idx].clone());
+                    }
+                    segments.push(seg_str);
+                }
+
+                let list_file = work.join("concat.txt");
+                let list_body: String = segments
+                    .iter()
+                    .map(|s| format!("file '{}'", s.replace('\\', "/").replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                std::fs::write(&list_file, list_body).map_err(|e| MergeError::Io(e.to_string()))?;
+
+                let args = command::build_concat_from_segments(output, &list_file.to_string_lossy());
+                run_ffmpeg(ffmpeg, &args, "concat", total, cancel.as_ref(), &mut progress)?;
+            }
+        }
+        Ok(transcoded)
+    })();
+
+    let _ = std::fs::remove_dir_all(&work);
+
+    let transcoded = result?;
+    on_progress(1.0);
+
+    Ok(MergeResult {
+        strategy: plan.strategy,
+        output: output.to_string(),
+        elapsed_ms: started.elapsed().as_millis(),
+        transcoded,
+        diagnostics,
+        plan,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ffmpeg_progress_line() {
+        assert_eq!(parse_progress("out_time_us=1500000"), Some(1.5));
+        assert_eq!(parse_progress("  out_time_us=0  "), Some(0.0));
+        assert_eq!(parse_progress("frame=10"), None);
+        assert_eq!(parse_progress("out_time_us=N/A"), None);
+    }
+
+    #[test]
+    fn ffprobe_path_derivation() {
+        use std::path::Path;
+        assert_eq!(probe::ffprobe_from_ffmpeg("ffmpeg"), "ffprobe");
+        // 同目录同名替换，分隔符跟随平台
+        let directory = Path::new("bin");
+        let executable = directory.join("ffmpeg.exe");
+        let expected = directory.join("ffprobe.exe");
+        assert_eq!(probe::ffprobe_from_ffmpeg(&executable.to_string_lossy()), expected.to_string_lossy());
+        #[cfg(windows)]
+        assert_eq!(probe::ffprobe_from_ffmpeg("C:\\bin\\ffmpeg.exe"), "C:\\bin\\ffprobe.exe");
+        let expect_unix = Path::new("/usr/local/bin").join("ffprobe");
+        assert_eq!(
+            probe::ffprobe_from_ffmpeg("/usr/local/bin/ffmpeg"),
+            expect_unix.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn empty_inputs_rejected() {
+        let r = smart_merge("ffmpeg", &[], "out.mp4", &MergeOptions::default(), |_| {});
+        assert!(matches!(r, Err(MergeError::NoInputs)));
+    }
+}

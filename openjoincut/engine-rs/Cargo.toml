@@ -1,0 +1,17 @@
+[package]
+name = "openjoincut-engine"
+version = "0.2.0"
+edition = "2021"
+description = "Smart video merge engine: copy / hybrid / encode-concat strategies"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "smartmerge"
+path = "src/bin/smartmerge.rs"
+
+[build-dependencies]
+cc = "1"
