@@ -86,6 +86,7 @@ The direct-join path also handles chapter offsets, timestamps at clip boundaries
 
 The join dialog can detect supported cases where **H.264 B-frame presentation order does not agree with container timestamps**, with an optional repair:
 
+- When a supported anomaly is detected, repair is selected by default. You can uncheck it; reopening the dialog or changing output settings preserves your choice, which is also saved in the project.
 - When lossless repair is supported, the dialog states that no re-encoding is needed.
 - When encoding is required, it explains the processing choice and quality trade-off before you proceed.
 - Normal B-frames are not treated as errors. Unsupported inputs and scans that find no covered issue are identified separately.

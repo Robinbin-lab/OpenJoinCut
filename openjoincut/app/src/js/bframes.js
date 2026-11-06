@@ -1,5 +1,6 @@
 /* Parser-only sample inspection; stale results must not select or repair new inputs. */
 let bframeKey = "", bframeReports = [], bframeRequest = null, bframeVersion = 0;
+let bframeDefaultApplied = false;
 const timingReasons = {
   codec: "暂不支持判断：首版仅覆盖 H.264", platform: "当前平台暂不支持检测",
   short_sample: "样本不足，暂不支持判断", picture_order: "发现异常，但画面顺序超出安全修复范围",
@@ -12,6 +13,7 @@ async function refreshBframes() {
   const key = JSON.stringify([appMode, paths]);
   if (key !== bframeKey) {
     bframeKey = key; bframeVersion++; bframeReports = []; bframeRequest = null;
+    bframeDefaultApplied = false;
     $("repairBframes").checked = false;
   }
   $("bframePanel").classList.toggle("hide", appMode !== "join" || !paths.length);
@@ -40,6 +42,12 @@ function paintBframes(plan) {
   const enabled = repairable > 0 && !unsafe;
   $("repairBframes").disabled = !enabled;
   if (!enabled) $("repairBframes").checked = false;
+  else if (!bframeDefaultApplied) {
+    // Apply the detected default once per input set. Subsequent planning and
+    // reopening the dialog must preserve an explicit user opt-out.
+    $("repairBframes").checked = true;
+    bframeDefaultApplied = true;
+  }
   $("bframePanel").dataset.state = repairable ? "repairable" : unknown ? "unsupported" : "clear";
   $("bframeStatus").textContent = repairable ? `${repairable} 个可无损修复${unknown ? ` · ${unknown} 个未能确认` : ""}`
     : unknown ? `${unknown} 个暂不支持判断或检测失败` : "抽检未发现此类异常";

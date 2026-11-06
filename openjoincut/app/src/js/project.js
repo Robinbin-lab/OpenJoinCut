@@ -146,10 +146,12 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
   }
   if (document.export.gpu_decode && hwInfo?.is_cpu) { $("gpuDecode").checked=false; warnings.push("本机硬件解码不可用，已关闭该项。"); }
   await refreshPlan();
-  if (document.export.repair_bframes) {
-    if (!$("repairBframes").disabled && appMode==="join") { $("repairBframes").checked=true; await refreshPlan(); }
-    else warnings.push("重新检测后无法启用原先的 B 帧修复，已关闭该项；请查看输出设置中的检测结果。");
-  }
+  if (!$("repairBframes").disabled && appMode==="join") {
+    // Saved projects/history preserve both checked and explicitly unchecked
+    // choices after validating the current media, rather than reapplying defaults.
+    $("repairBframes").checked=!!document.export.repair_bframes;
+    await refreshPlan();
+  } else if (document.export.repair_bframes) warnings.push("重新检测后无法启用原先的 B 帧修复，已关闭该项；请查看输出设置中的检测结果。");
   if (document.export.mode==="copy" && $("mode").value!=="copy") warnings.push("当前素材或设置不支持高速模式，已切换为智能模式。");
   if(!fromHistory){projectPath=path; projectBaseline=projectFingerprint(); projectNeedsSave=relocated || warnings.length>0;resetHistory();}
   paintPicture();paintRange();

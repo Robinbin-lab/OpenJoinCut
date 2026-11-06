@@ -83,7 +83,7 @@ def bundle(app, prefix, overrides=None):
     minimum = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
     info = contents / "Info.plist"
     data = plistlib.loads(info.read_bytes()); data["LSMinimumSystemVersion"] = minimum
-    data["CFBundleVersion"] = "5"; data["CFBundleName"] = data["CFBundleDisplayName"] = "OpenJoinCut"
+    data["CFBundleVersion"] = "6"; data["CFBundleName"] = data["CFBundleDisplayName"] = "OpenJoinCut"
     info.write_bytes(plistlib.dumps(data))
     manifest = {"product":"OpenJoinCut", "release":"0.2.0-beta.3", "architecture":"arm64", "minimum_macos":minimum,
                 "libraries":sorted(p.name for p in frameworks.iterdir()), "components":[]}

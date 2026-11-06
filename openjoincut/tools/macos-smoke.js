@@ -291,12 +291,16 @@
       check($("repairBframes").disabled && !$("repairBframes").checked, "normal file can select repair");
       $("dlgCancel").click();
     });
-    await test("bframe-unchecked-export-keeps-source-timing", async () => {
+    await test("bframe-default-selected-and-opt-out-keeps-source-timing", async () => {
       while(files.length) removeAt(files.length-1);
       await addPaths([`${config.root}/B帧时间戳异常.mp4`]);
       await openExportDialog();
-      check(!$("repairBframes").disabled && !$("repairBframes").checked, "repair must be available but opt-in");
+      check(!$("repairBframes").disabled && $("repairBframes").checked, "detected repair must be checked by default");
       check(bframeReports[0].status === "repairable", "known anomaly not detected");
+      $("repairBframes").click(); await until(() => !planPending && exportPlan);
+      await refreshPlan();
+      $("dlgCancel").click(); await openExportDialog();
+      check(!$("repairBframes").checked, "replanning or reopening overwrote the user's opt-out");
       const result = await exportUI("timing-unchecked", "copy");
       const reports = await call("inspect_bframes", {paths:[result.output]});
       check(reports[0].anomaly, "unchecked export secretly repaired timing");
@@ -325,8 +329,7 @@
       while(files.length) removeAt(files.length-1);
       await addPaths([`${config.root}/HE-AAC 时间戳异常.mp4`]);
       await openExportDialog();
-      check(bframeReports[0].status==="repairable"&&!$("repairBframes").disabled,"HE-AAC incorrectly rejected");
-      $("repairBframes").click();await until(()=>!planPending&&exportPlan);
+      check(bframeReports[0].status==="repairable"&&!$("repairBframes").disabled&&$("repairBframes").checked,"HE-AAC repair not selected by default");
       const result=await exportUI("timing-he-aac","copy");
       check($("jobMessage").textContent.includes("已修复 1 段")&&$("jobMessage").textContent.includes("无需重新编码"),"HE-AAC repair result missing");
       const [report]=await call("inspect_bframes",{paths:[result.output]});check(!report.anomaly,"HE-AAC output still broken");
@@ -563,6 +566,17 @@
       await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(`${config.root}/修复选项.obcut`);
       check($("repairBframes").checked && bframeReports[0].status==="repairable","saved repair choice lost or not revalidated");
       await saveProjectCore();check(!isProjectDirty(),"repaired project remains dirty after save");
+    });
+    await test("project-bframe-opt-out-restored", async () => {
+      $("repairBframes").click();await until(()=>!planPending&&exportPlan);
+      check(!$("repairBframes").checked,"opt-out not applied");
+      await saveProjectCore(`${config.root}/不修复选项.obcut`);
+      await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(`${config.root}/不修复选项.obcut`);
+      check(!isProjectDirty(),"restoring opt-out changed the saved project");
+      try {
+        await openExportDialog();
+        check(!$("repairBframes").checked&&!$("repairBframes").disabled,"saved opt-out overwritten by automatic default");
+      } finally { if ($("dlg").open) $("dlgCancel").click(); }
     });
     await test("preferences-cancel-reset-tabs-and-layout",async()=>{
       const original=JSON.stringify(appPreferences),fingerprint=projectFingerprint();
