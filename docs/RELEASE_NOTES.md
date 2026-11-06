@@ -1,3 +1,16 @@
+# OpenJoinCut 0.2.0 Beta 2
+
+- 修正 Mac 应用图标：紫红渐变背景满幅显示，去掉旧图标的透明外边距，避免系统添加灰色外围容器。
+- 提供完整中文 README 与 English README，覆盖产品定位、功能、三种导出模式、B 帧检测边界、工程恢复、安装、开发与许可证。
+- 更新本机应用与 GitHub 简介；保持 Apple Silicon、macOS 27.0+ 的未公证测试版定位。
+- 本次不修改媒体处理逻辑。完成构建、签名完整性、Finder 实际显示和发行包校验。
+
+**Installation:** Apple Silicon / macOS 27.0+. Ad-hoc signed and not notarized.
+This update fixes the app icon padding and adds complete Chinese/English project documentation.
+See [English README](../README.en.md) or [安装说明](INSTALL.md).
+
+---
+
 # OpenJoinCut 0.2.0 Beta 1
 
 首个以 OpenJoinCut 名称发布的 Mac 测试版。

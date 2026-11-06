@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/OpenJoinCut.app"
 RELEASE="$ROOT/release"
-NAME=OpenJoinCut-0.2.0-beta.1-macos-arm64
+NAME=OpenJoinCut-0.2.0-beta.2-macos-arm64
 python3 "$ROOT/script/bundle_macos.py" "$APP" --verify-only
 codesign --verify --deep --strict --verbose=2 "$APP"
 STAGE="$RELEASE/dmg-stage"
