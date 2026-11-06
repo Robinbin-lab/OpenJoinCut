@@ -252,10 +252,12 @@ $("navNext").onclick = () => { if (files.length) { sel = (sel+1)%files.length; r
 $("segPrev").onclick = () => $("navPrev").click();
 $("segNext").onclick = () => $("navNext").click();
 $("btnSelAll").onclick = () => { if (files.length) { sel = 0; render(); loadPreview(files[0].path, files[0].duration); } };
-$("btnClearAll").onclick = () => {
-  if (busy) return;
+$("btnClearAll").onclick = () => runProjectAction(async () => {
   if (!files.length) return;
-  if (!confirm(`关闭所有 ${files.length} 个文件？`)) return;
+  const choice = await projectDialog("移除全部素材？",
+    `将当前工程中的 ${files.length} 个素材及截取区间从列表中移除。原始视频文件不会被删除。`,
+    [{id:"cancel",label:"取消"},{id:"remove",label:"移除全部",primary:true}]);
+  if (choice !== "remove") return false;
   files.length = 0; sel = -1; currentPath = ""; segments = []; segSel = -1; markIn = markOut = null;
   previewReady = false;
   invoke("preview_detach").catch(() => {});
@@ -263,7 +265,8 @@ $("btnClearAll").onclick = () => {
   $("timecode").textContent = "00:00:00.00 / 00:00:00.00";
   $("segTime").textContent = "00:00:00.00 / 00:00:00.00";
   render(); renderSegments(); refreshPlan();
-};
+  return true;
+});
 $("btnSnap").onclick = async () => {
   if (!currentPath) { setStatus("先选一个文件再截图", "warn"); return; }
   if (busy) return;
@@ -284,6 +287,6 @@ $("btnSnap").onclick = async () => {
 $("btnOpen").onclick = pickFiles;
 $("btnAddMore").onclick = pickFiles;
 $("tbFolder").onclick = () => {
-  const path=$("outDir").value.trim() || appPreferences?.export.output.folder;
+  const path=effectiveOutputDir() || appPreferences?.export.output.folder;
   if(path)invoke("reveal_path",{path}).catch(e=>setStatus(String(e),"warn"));
 };

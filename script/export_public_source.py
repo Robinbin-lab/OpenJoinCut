@@ -24,8 +24,10 @@ for file in ['LICENSE','COPYING.GPL-3.0','THIRD_PARTY_NOTICES.md','openjoincut/C
     copy(file)
 for file in ['env.sh','release_env.sh','build_and_run.sh','test_macos.sh','validate_macos.sh','verify_outputs.py',
              'bundle_macos.py','sign_macos.sh','package_macos.sh','collect_distribution_sources.py',
-             'collect_rust_notices.py','rebuild_compat_deps.sh','export_public_source.py','archive_sources.py','prepare_icon.swift']:
+             'collect_rust_notices.py','rebuild_compat_deps.sh','export_public_source.py','archive_sources.py','prepare_icon.swift','create_demo_media.sh','demo_overlay.swift']:
     copy('script/'+file)
+if (ROOT/'docs/screenshots').is_dir():
+    copy('docs/screenshots')
 for file in (ROOT/'distribution'/name for name in ('README.md','README.en.md','INSTALL.md','BUILD.md','RELEASE_NOTES.md') if (ROOT/'distribution'/name).is_file()):
     copy('distribution/'+file.name)
     copy('distribution/'+file.name,file.name if file.name.startswith('README') else 'docs/'+file.name)

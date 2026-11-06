@@ -210,7 +210,7 @@ function render() {
   }
 
   grid.querySelectorAll("[data-del]").forEach((b) => {
-    b.onclick = (ev) => { ev.stopPropagation(); removeAt(Number(b.dataset.del)); };
+    b.onclick = (ev) => { ev.stopPropagation(); requestRemoveAt(Number(b.dataset.del)); };
   });
   grid.querySelectorAll("[data-ply]").forEach((b) => {
     b.onclick = async (ev) => {
@@ -227,11 +227,28 @@ function render() {
 
 }
 
+async function requestRemoveAt(i) {
+  const target = files[i];
+  if (!target) return false;
+  return runProjectAction(async () => {
+    const choice = await projectDialog("移除这个素材？",
+      `将「${target.path.split(/[\\/]/).pop()}」从当前工程的素材列表中移除。原始视频文件不会被删除。`,
+      [{id:"cancel",label:"取消"},{id:"remove",label:"移除素材",primary:true}]);
+    if (choice !== "remove") return false;
+    const index = files.indexOf(target);
+    if (index < 0) return false;
+    removeAt(index);
+    return true;
+  });
+}
+
+// Internal mutation; user-facing controls must go through requestRemoveAt.
 function removeAt(i) {
   if (busy) return;
   if (i < 0 || i >= files.length) return;
   const wasCur = files[i].path === currentPath;
   files.splice(i, 1);
+  if (i < sel) sel--;
   if (sel >= files.length) sel = files.length - 1;
   if (wasCur) {
     currentPath = "";

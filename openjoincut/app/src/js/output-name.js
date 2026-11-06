@@ -11,6 +11,10 @@ function outputBasename(stem, ext) {
   return stem.toLowerCase().endsWith(ending) ? stem : stem + ending;
 }
 const outputNameState = { key: "", stem: "", customName: false, customDir: false, ext: "mp4" };
+function effectiveOutputDir() {
+  const source = files[0]?.path.replace(/\\/g, "/") || "";
+  return $("outDir").value.trim().replace(/[\\/]$/, "") || source.slice(0, source.lastIndexOf("/"));
+}
 function syncOutputName(renew = false) {
   if (!files.length) {
     outputNameState.key = outputNameState.stem = outputPath = "";
@@ -26,14 +30,17 @@ function syncOutputName(renew = false) {
     outputNameState.stem = mergedStem(source, appMode);
   }
   if (!outputNameState.customName) $("outName").value = outputNameState.stem;
-  if (!outputNameState.customDir) $("outDir").value = source.slice(0, source.lastIndexOf("/"));
+  if (!outputNameState.customDir) $("outDir").value = "";
+  // Automatic output uses the existing source-folder placeholder; a hover
+  // still exposes the resolved directory without filling the editable field.
+  $("outDir").title = effectiveOutputDir();
   if (outputNameState.customName && outputNameState.ext !== outExt()) {
     const suffix = `.${outputNameState.ext}`;
     if ($("outName").value.toLowerCase().endsWith(suffix)) $("outName").value = $("outName").value.slice(0, -suffix.length);
   }
   outputNameState.ext = outExt();
   const name = $("outName").value.trim() || outputNameState.stem;
-  const dir = $("outDir").value.trim().replace(/[\\/]$/, "");
+  const dir = effectiveOutputDir();
   outputPath = `${dir}/${outputBasename(name, outExt())}`;
 }
 if (typeof module !== "undefined") module.exports = { mergedStem, outputBasename };

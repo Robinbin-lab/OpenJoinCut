@@ -4,7 +4,7 @@
   <p><strong>在本机完成视频截取、分割与拼接。</strong></p>
   <p>优先无损处理，需要时再编码；用工程保存每一次编辑。</p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.2">下载 Mac 测试版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.3">下载 Mac 测试版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
 </div>
 
 ## OpenJoinCut 是什么？
@@ -19,7 +19,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 版本 | **0.2.0 Beta 2**：修正满幅应用图标，完善中英文项目介绍 |
+| 版本 | **0.2.0 Beta 3**：扩展 HE-AAC 时间戳修复，修正删除确认，加入真实界面截图 |
 | 发行平台 | **Apple Silicon Mac（M 系列），macOS 27.0+** |
 | 安装方式 | DMG 或 ZIP；随包包含 FFmpeg、libmpv 和所需原生依赖 |
 | 用户依赖 | 无需安装 Homebrew、Rust 或其他开发工具 |
@@ -27,9 +27,31 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 | 语言 | 应用界面目前为简体中文；项目介绍提供中英文 |
 | 其他平台 | 尚无本次版本的 Intel Mac、旧版 macOS 或经过验证的 Windows 安装包 |
 
-从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.2) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
+从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.3) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
 
 发行页同时提供 `SHA256SUMS.txt` 和对应源码包。不要通过关闭系统的全局安全保护来安装。
+
+## 软件界面
+
+以下是 Mac 应用的实际窗口截图，使用本项目生成的合成演示视频；不包含私人素材、个人目录或本机完整路径。界面目前为简体中文。
+
+### 主界面
+
+左侧排列素材，右侧预览；支持拖动排序、调整分栏比例、查看时间轴接缝和保存工程。
+
+![OpenJoinCut 主界面：素材列表、原生预览和拼接时间轴](docs/screenshots/main-window.jpg)
+
+### 合并弹窗
+
+在同一窗口中选择高速、编码或智能模式，查看 B 帧检测结果，并设置输出文件。
+
+![OpenJoinCut 合并弹窗：导出模式、B 帧检测和输出设置](docs/screenshots/merge-dialog.jpg)
+
+### 导出进度
+
+开始处理后，原弹窗显示真实任务进度、已用时间、预计剩余时间和处理速度，并可取消任务。截图中的速度只代表该演示任务。
+
+![OpenJoinCut 导出进度：任务信息、进度、时间和速度](docs/screenshots/export-progress.jpg)
 
 ## 主要功能
 
@@ -65,6 +87,8 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 - **可无损修复时**，明确提示无需重新编码。
 - **需要编码时**，明确提示处理方式和画质取舍，再由用户选择。
 - **未发现异常或不在支持范围内时**，说明检测结果，不把正常 B 帧当成错误。
+
+支持已验证的渐进式恒定帧率 H.264 时间戳异常，音轨覆盖 AAC-LC、HE-AAC 和 HE-AAC v2，也支持无音轨。音频时钟来自实际编码参数；音视频时长差过大、未知帧长度或时间轴中途变化时会停止修复，避免错误地显示成功。
 
 当前是针对特定 H.264 异常的抽检与修复，不能代替完整媒体诊断，也不代表可以修复所有播放器卡顿、编码格式或损坏文件。
 
@@ -111,7 +135,7 @@ bash script/validate_macos.sh
 
 ### 测试与已知限制
 
-Beta 1 的功能基线通过了 **153 项 Rust 测试、52 项 UI/操作测试、12 项导出/截图校验**，并完成真实鼠标导入与拼接。运行隔离验证禁止读取 Homebrew，检查随包依赖是否能独立工作。Beta 2 的图标和文档改动另做构建、签名、系统显示与打包检查；
+Beta 3 通过 **156 项 Rust 测试、54 项 UI/操作测试、13 项导出/截图校验**。对实际 H.264 / HE-AAC 异常文件完成整片修复、视频与音频包内容比对、完整解码和系统帧顺序抽检。删除素材覆盖确认前不变、取消、确认和撤销；原始媒体不会删除。
 
 - 尚未在另一台全新 Mac 上验收；Intel Mac、旧系统和 Windows 发行仍待适配验证。
 - 当前视频/音频轨道选择主要影响预览；导出默认使用源文件首个相应轨道。

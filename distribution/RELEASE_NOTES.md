@@ -1,3 +1,20 @@
+# OpenJoinCut 0.2.0 Beta 3
+
+- 修复 H.264 异常素材搭配 HE-AAC / HE-AAC v2 音轨时被错误判定为无法修复的问题。按实际音频帧长度重建时钟，保留压缩数据；未知帧长度和不连续音频时钟会安全停止。
+- 修正清空素材、单个素材垃圾桶和删除预设的确认流程。确认前不修改列表；取消或 Esc 保留内容；移除素材可撤销，原始媒体文件不删除。
+- 默认输出目录显示“源文件夹”，悬停可查看完整目录；自定义目录仍正常显示。
+- 中英文 README 增加主界面、合并弹窗和真实导出进度截图，只使用生成的演示素材。
+- 修正本地 debug 构建没有启用内置页面协议而出现空白窗口的问题。
+
+**Installation:** Apple Silicon / macOS 27.0+. Ad-hoc signed, not notarized.
+
+This release fixes lossless H.264 timestamp repair for HE-AAC and HE-AAC v2 audio,
+waits for confirmation before removing media or presets, preserves original source
+files, and adds actual app screenshots to the Chinese and English READMEs.
+Repair remains limited to the documented H.264 anomaly; it is not a general decoder repair tool.
+
+---
+
 # OpenJoinCut 0.2.0 Beta 2
 
 - 修正 Mac 应用图标：紫红渐变背景满幅显示，去掉旧图标的透明外边距，避免系统添加灰色外围容器。

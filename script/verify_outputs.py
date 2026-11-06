@@ -10,6 +10,7 @@ expected = {
     "project-restored-cut.mov": (1.6, 40),
     "timing-repaired.mp4": (4.032, 120),
     "timing-encoded.mp4": (4.032, 121),
+    "timing-he-aac.mp4": (4.1, 120),
     "join-copy.mp4": (8, 240),
     "join-hybrid.mp4": (10, 300),
     "join-encode.mov": (10, 300),

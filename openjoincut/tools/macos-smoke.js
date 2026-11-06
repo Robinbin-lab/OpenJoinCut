@@ -321,6 +321,17 @@
       check($("jobMessage").textContent.includes("已修复 1 段") && $("jobMessage").textContent.includes("已按输出设置重新编码"), "encoding repair outcome missing");
       return result;
     });
+    await test("bframe-he-aac-lossless-repair-ui", async () => {
+      while(files.length) removeAt(files.length-1);
+      await addPaths([`${config.root}/HE-AAC 时间戳异常.mp4`]);
+      await openExportDialog();
+      check(bframeReports[0].status==="repairable"&&!$("repairBframes").disabled,"HE-AAC incorrectly rejected");
+      $("repairBframes").click();await until(()=>!planPending&&exportPlan);
+      const result=await exportUI("timing-he-aac","copy");
+      check($("jobMessage").textContent.includes("已修复 1 段")&&$("jobMessage").textContent.includes("无需重新编码"),"HE-AAC repair result missing");
+      const [report]=await call("inspect_bframes",{paths:[result.output]});check(!report.anomaly,"HE-AAC output still broken");
+      return result;
+    });
     await test("bframe-input-change-and-unsupported-state", async () => {
       const pending = refreshPlan();
       while(files.length) removeAt(files.length-1);
@@ -685,6 +696,37 @@
       check(files.length===1&&appMode==="cut","confirmed switch failed");await moveHistory(-1);
       check(files.length===2&&appMode==="join","undo did not restore discarded source list");
       check(!$("pictureOpen").disabled,"picture control remains disabled after undo");
+    });
+    await test("remove-confirmation-waits-cancel-escape-confirm-undo",async()=>{
+      const original=projectSnapshot(),media=files.slice(),path=projectPath;
+      try {
+        await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");
+        await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`]);await until(()=>!planPending);
+        sel=1;render();await loadPreview(files[1].path,files[1].duration);resetHistory();
+        const before=projectFingerprint(),selected=files[sel];
+        let pending=$("btnClearAll").onclick();await until(()=>$("projectDialog").open);await sleep(200);
+        check(files.length===2&&projectFingerprint()===before,"clear mutated before confirmation");
+        check(projectWorking,"pending removal does not block workspace edits");
+        $("projectDialogActions").querySelector('[data-action="cancel"]').click();await pending;
+        check(projectFingerprint()===before,"cancel cleared files");
+        pending=requestRemoveAt(0);await until(()=>$("projectDialog").open);
+        check(files.length===2&&projectFingerprint()===before,"single removal ran before confirmation");
+        $("projectDialog").dispatchEvent(new Event("cancel",{cancelable:true}));await pending;
+        check(projectFingerprint()===before,"Escape removed a file");
+        pending=requestRemoveAt(0);await until(()=>$("projectDialog").open);
+        // A duplicate invocation must not overwrite the first pending resolver.
+        check(await requestRemoveAt(1)===false,"second removal was accepted while prompt pending");
+        $("projectDialogActions").querySelector('[data-action="remove"]').click();await pending;
+        check(files.length===1&&files[sel]===selected,"confirmed removal lost selected media identity");
+        await moveHistory(-1);check(files.length===2&&projectFingerprint()===before,"undo did not restore removed file");
+        pending=$("btnClearAll").onclick();await until(()=>$("projectDialog").open);
+        $("projectDialogActions").querySelector('[data-action="remove"]').click();await pending;
+        check(!files.length&&!currentPath&&!segments.length,"confirmed clear did not reset workspace");
+        await moveHistory(-1);check(files.length===2&&projectFingerprint()===before,"undo did not restore cleared workspace");
+        const probes=await call("probe_files",{paths:files.map(f=>f.path)});
+        check(probes.length===2,"source media was removed from disk");
+        return {pendingUnchanged:true,cancel:true,escape:true,confirm:true,undo:true,sourceFilesPreserved:true};
+      } finally {await applyProjectDocument(original,media,path);}
     });
     await test("p4-picture-preview-cancel-reset-and-project-versions",async()=>{
       openPicture();$("pictureRotation").value="90";$("pictureCancel").click();check(!pictureActive(),"picture cancel applied draft");

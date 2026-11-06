@@ -6,8 +6,8 @@ MODE="${1:-run}"
 case "$MODE" in run|--build-only|--verify|--debug|--logs|--telemetry) ;; *) echo "Unknown mode: $MODE" >&2; exit 2 ;; esac
 APP="$ROOT/dist/OpenJoinCut.app"
 PROFILE="${OB_PROFILE:-debug}"
-ARGS=(build --manifest-path "$ROOT/openjoincut/Cargo.toml" -p openjoincut-app)
-if [[ "$PROFILE" == release ]]; then ARGS+=(--release --features custom-protocol); fi
+ARGS=(build --manifest-path "$ROOT/openjoincut/Cargo.toml" -p openjoincut-app --features custom-protocol)
+if [[ "$PROFILE" == release ]]; then ARGS+=(--release); fi
 if [[ "${OB_QA:-0}" == 1 ]]; then ARGS+=(--features qa); fi
 if pgrep -x openjoincut-app >/dev/null; then
   pkill -TERM -x openjoincut-app || true
@@ -41,7 +41,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>com.openjoincut.desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

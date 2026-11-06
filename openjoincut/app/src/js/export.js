@@ -254,7 +254,10 @@ function beginJobDialog(plan, out) {
   $("jobAudio").textContent = $("audInfo").textContent;
   if (appMode === "join" && $("repairBframes").checked) $("jobTask").textContent += " · 修复 B 帧时间戳";
   $("jobOutput").textContent = out.split(/[\\/]/).pop(); $("jobOutput").title = out;
-  $("jobFolder").textContent = out.replace(/[\\/][^\\/]*$/, ""); $("jobFolder").title = $("jobFolder").textContent;
+  const folder = out.replace(/[\\/][^\\/]*$/, "");
+  const sourceFolder = files[0]?.path.replace(/[\\/][^\\/]*$/, "");
+  $("jobFolder").textContent = folder === sourceFolder ? "源文件夹" : folder;
+  $("jobFolder").title = folder;
   $("jobMeter").className = "job-meter";
   $("jobMessage").textContent = ""; $("jobFiles").replaceChildren();
   $("jobBack").classList.add("hide");

@@ -125,6 +125,53 @@ fn repair_precedes_encoding_and_preserves_decoded_picture_order() {
 }
 
 #[test]
+fn he_aac_clock_is_derived_from_decoded_sample_rate_without_recoding() {
+ let d=dir("he_aac");let base=fixture(&d,false);
+ for (profile,rate,bitrate) in [(4,44100,48000),(28,48000,32000)] {
+  let healthy=d.join(format!("he-{profile}.mp4"));let broken=d.join(format!("flat-{profile}.mp4"));let out=d.join(format!("fixed-{profile}.mp4"));
+  // AudioToolbox generates only synthetic sine audio. SBR doubles samples per
+  // access unit; HE-AAC v2 also exercises parametric stereo.
+  run(&["-v","error","-y","-i",&base,"-c:v","copy","-c:a","aac_at","-profile:a",&profile.to_string(),"-ar",&rate.to_string(),"-ac","2","-b:a",&bitrate.to_string(),healthy.to_str().unwrap()]);
+  assert!(probe(&healthy)["streams"][1]["profile"].as_str().unwrap().contains("HE-AAC"));
+  assert_eq!(openjoincut_engine::bframes::inspect(healthy.to_str().unwrap()).unwrap().status,"no_issue");
+  run(&["-v","error","-y","-i",healthy.to_str().unwrap(),"-map","0:v:0","-map","0:a:0","-c","copy","-bsf:v","setts=pts=DTS",broken.to_str().unwrap()]);
+  assert_eq!(openjoincut_engine::bframes::inspect(broken.to_str().unwrap()).unwrap().status,"repairable");
+  let input=broken.to_string_lossy().into_owned();
+  let result=smart_merge("ffmpeg",&[input.clone(),input.clone()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
+  assert_eq!(result.diagnostics.unwrap()["repaired_timestamp_files"],2);
+  let meta=probe(&out);let streams=meta["streams"].as_array().unwrap();
+  let vd: f64=streams[0]["duration"].as_str().unwrap().parse().unwrap();let ad:f64=streams[1]["duration"].as_str().unwrap().parse().unwrap();
+  assert!((vd-ad).abs()<0.002 && (8.0..8.5).contains(&vd),"HE-AAC clock shortened or stretched incorrectly: {vd}, {ad}");
+  for stream in ["0:v:0","0:a:0"] {let h=hashes(&input,stream);assert_eq!(hashes(out.to_str().unwrap(),stream),[h.clone(),h].concat());}
+  run(&["-v","error","-i",out.to_str().unwrap(),"-map","0:v:0","-map","0:a:0","-f","null","-"]);
+ }
+ std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn video_only_flattened_pts_remain_repairable() {
+ let d=dir("video_only");let base=fixture(&d,true);let src=d.join("video.mp4");let out=d.join("fixed.mp4");
+ run(&["-v","error","-y","-i",&base,"-map","0:v:0","-c","copy",src.to_str().unwrap()]);
+ assert_eq!(openjoincut_engine::bframes::inspect(src.to_str().unwrap()).unwrap().status,"repairable");
+ smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
+ assert_eq!(hashes(src.to_str().unwrap(),"0:v:0"),hashes(out.to_str().unwrap(),"0:v:0"));
+ assert!(!openjoincut_engine::bframes::inspect(out.to_str().unwrap()).unwrap().anomaly);
+ std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn changing_aac_clock_fails_without_replacing_output() {
+ let d=dir("audio_discontinuity");let base=fixture(&d,true);let src=d.join("audio-gap.mp4");let out=d.join("existing.mp4");
+ run(&["-v","error","-y","-i",&base,"-map","0:v:0","-map","0:a:0","-c","copy","-bsf:a","setts=pts='PTS+gte(N,160)*48':dts='DTS+gte(N,160)*48'",src.to_str().unwrap()]);
+ std::fs::write(&out,b"previous completed export").unwrap();
+ let result=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{});
+ assert!(result.is_err(),"audio discontinuity must not be silently rewritten");
+ assert_eq!(std::fs::read(&out).unwrap(),b"previous completed export");
+ assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|x|x.file_name().to_string_lossy().starts_with(".openjoincut-export")));
+ std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn video_without_b_frames_is_not_a_timing_anomaly() {
  let d=dir("no_b");let src=d.join("source.mp4");
  run(&["-v","error","-y","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-c:v","libx264","-bf","0",src.to_str().unwrap()]);

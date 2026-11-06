@@ -15,6 +15,8 @@ ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=360x640:r=25:d=2' \
   -c:v libx264 -preset fast -pix_fmt yuv420p "$QA/竖屏 无音轨.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 -c copy \
   -bsf:v 'setts=pts=DTS' "$QA/B帧时间戳异常.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 \
+  -c:v copy -bsf:v 'setts=pts=DTS' -c:a aac_at -profile:a 4 -ar 44100 -ac 2 -b:a 48k "$QA/HE-AAC 时间戳异常.mp4"
 ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=160x90:r=30:d=1' \
   -c:v libx265 -preset ultrafast -x265-params 'log-level=error:pools=2' -tag:v hvc1 "$QA/HEVC 检测范围外.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -f lavfi -i 'sine=f=660:r=48000:d=4' \

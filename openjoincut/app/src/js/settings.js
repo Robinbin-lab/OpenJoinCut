@@ -97,7 +97,7 @@ $("btnPickOut").onclick = async () => {
     setStatus(`输出：${outputPath}`);
   }
 };
-$("btnOpenOut").onclick = () => { const d = $("outDir").value.trim(); if (d) invoke("reveal_path", { path: d }).catch(() => {}); };
+$("btnOpenOut").onclick = () => { const d = effectiveOutputDir(); if (d) invoke("reveal_path", { path: d }).catch(() => {}); };
 $("dlg").addEventListener("close", async () => {
   try { await invoke("set_ffmpeg_path", { path: $("ffmpegPath").value.trim() || null }); } catch { /* ignore */ }
   // previewAttach 内部会按当前界面状态（首页/弹窗）决定显示还是隐藏
@@ -156,7 +156,8 @@ $("btnPresetDel").onclick = async () => {
   const p = presets.find(x => x.name === $("preset").value);
   if (!p) return;
   if (p.builtin) { setStatus("内置预设不可删除", "warn"); return; }
-  if (!confirm(`删除预设「${p.name}」？`)) return;
+  if (await projectDialog("删除这个预设？", `删除预设「${p.name}」？`,
+    [{id:"cancel",label:"取消"},{id:"remove",label:"删除预设",primary:true}]) !== "remove") return;
   // 删掉的正是当前选中项，回落到第一个预设；等它的规划写完再提示，否则提示会被覆盖
   try { await invoke("delete_preset", { name: p.name }); await loadPresets(); setStatus(`已删除预设：${p.name}`, "ok"); }
   catch (e) { setStatus(`删除失败: ${e}`, "err"); }

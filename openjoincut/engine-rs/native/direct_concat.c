@@ -31,7 +31,7 @@ typedef struct {
     AVFormatContext *f;
     AVIOContext *io;
     FileIO file;
-    int v, a, repair, delay;
+    int v, a, repair, delay, audio_samples;
     int64_t span, frames, audio_frames, step;
     AVRational fps;
 } Input;
@@ -146,6 +146,10 @@ static int inspect_timing(Input *i, TimingCheck *check) {
     i->fps = v->avg_frame_rate;
     i->frames = v->nb_frames;
     i->audio_frames = a ? a->nb_frames : 0;
+    // AAC-LC commonly has 1024 samples; HE-AAC's SBR output commonly has
+    // 2048. Use the discovered codec parameters, never infer from the name or
+    // assume one fixed AAC clock. Zero means unknown and is not safe to repair.
+    i->audio_samples = a ? a->codecpar->frame_size : 0;
     if (v->codecpar->codec_id != AV_CODEC_ID_H264)
         return 0;
     AVCodecContext *codec = avcodec_alloc_context3(NULL);
@@ -218,11 +222,12 @@ static int inspect_timing(Input *i, TimingCheck *check) {
     else if (!constant || step <= 0 || i->frames <= 0 || i->fps.num <= 0 || i->fps.den <= 0)
         check->reason = "clock";
     else if (a && (a->codecpar->codec_id != AV_CODEC_ID_AAC || i->audio_frames <= 0 ||
-                   a->codecpar->sample_rate <= 0))
+                   a->codecpar->sample_rate <= 0 || i->audio_samples <= 0 ||
+                   i->audio_frames > INT64_MAX / i->audio_samples))
         check->reason = "audio";
     else {
         int64_t span = av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
-        int64_t audio_span = a ? av_rescale_q(i->audio_frames * 1024,
+        int64_t audio_span = a ? av_rescale_q(i->audio_frames * i->audio_samples,
                                               (AVRational){1, a->codecpar->sample_rate}, AV_TIME_BASE_Q)
                                : span;
         if (llabs(audio_span - span) > 250000)
@@ -340,7 +345,7 @@ int ob_direct_concat(int count, const char **paths, const char *destination, int
             // over the clip, rather than holding one frame at each junction.
             i->span = av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
             if (a) {
-                int64_t ad = av_rescale_q(i->audio_frames * 1024, (AVRational){1, a->codecpar->sample_rate},
+                int64_t ad = av_rescale_q(i->audio_frames * i->audio_samples, (AVRational){1, a->codecpar->sample_rate},
                                           AV_TIME_BASE_Q);
                 // Only reconcile a small tail/priming difference. Larger differences
                 // need an explicit edit, not an automatic change of playback speed.
@@ -485,6 +490,7 @@ int ob_direct_concat(int count, const char **paths, const char *destination, int
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         int64_t n = 0, an = 0, gop = 0, previous_dts = AV_NOPTS_VALUE;
+        int64_t previous_audio_dts = AV_NOPTS_VALUE;
         unsigned char *seen = NULL;
         if (i->repair) {
             seen = calloc((size_t)i->frames, 1);
@@ -568,8 +574,30 @@ int ob_direct_concat(int count, const char **paths, const char *destination, int
                 packet->stream_index = 0;
             } else if (a && packet->stream_index == i->a) {
                 if (i->repair) {
-                    packet->pts = packet->dts = us(an * 1024, (AVRational){1, a->codecpar->sample_rate});
-                    packet->duration = us(1024, (AVRational){1, a->codecpar->sample_rate});
+                    // Guard the entire audio clock too: inspection must not
+                    // turn a discontinuous/variable audio timeline into a
+                    // seemingly successful B-frame repair. A short tail packet
+                    // is valid; its payload and skip-sample metadata are kept.
+                    if (packet->dts == AV_NOPTS_VALUE || packet->pts != packet->dts) {
+                        phase = "invalid audio timestamps; B-frame repair stopped";
+                        ret = AVERROR_INVALIDDATA;
+                        break;
+                    }
+                    int64_t samples = av_rescale_q(packet->duration, a->time_base,
+                                                  (AVRational){1, a->codecpar->sample_rate});
+                    int64_t step = previous_audio_dts == AV_NOPTS_VALUE ? i->audio_samples :
+                        av_rescale_q(packet->dts - previous_audio_dts, a->time_base,
+                                     (AVRational){1, a->codecpar->sample_rate});
+                    if (llabs(step - i->audio_samples) > 1 || samples <= 0 ||
+                        samples > i->audio_samples + 1 ||
+                        (samples < i->audio_samples - 1 && an != i->audio_frames - 1)) {
+                        phase = "audio clock changed; B-frame repair stopped";
+                        ret = AVERROR_INVALIDDATA;
+                        break;
+                    }
+                    previous_audio_dts = packet->dts;
+                    packet->pts = packet->dts = us(an * i->audio_samples, (AVRational){1, a->codecpar->sample_rate});
+                    packet->duration = us(i->audio_samples, (AVRational){1, a->codecpar->sample_rate});
                     an++;
                 } else {
                     int64_t origin = a->start_time == AV_NOPTS_VALUE ? 0 : a->start_time;
