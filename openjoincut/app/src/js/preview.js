@@ -27,24 +27,24 @@ async function previewAttach() {
 async function loadPreview(path, duration) {
   if (!path) return;
   if (!previewReady) await previewAttach();
-  const f = files.find(x => x.path === path);
+  const f = files[sel]?.path===path ? files[sel] : files.find(x => x.path === path);
   $("curName").textContent = f ? `文件 ${files.indexOf(f)+1} - ${f.name}` : path;
   $("curName").title = path;
   $("segName").textContent = f ? f.name : "";
-  if (currentPath === path) return;
+  if (currentPath === path) { await applyPreviewSource(f); return; }
   try {
     await invoke("preview_load", { path });
     currentPath = path;
     await syncPreviewVisible();
     $("onboard").style.display = "none";
     for (let i = 0; i < 30; i++) { await refreshState(); if (previewDuration > 0) break; await new Promise(r => setTimeout(r, 100)); }
-    await applyPreviewPicture();
+    await applyPreviewSource(f);
   } catch (e) { setStatus(`加载预览失败: ${e}`, "err"); }
 }
 
 function totalDuration() { return files.reduce((a, f) => a + (f.duration || 0), 0); }
 function fileOffset(index) { let a = 0; for (let i = 0; i < index && i < files.length; i++) a += files[i].duration || 0; return a; }
-function currentIndex() { return files.findIndex(f => f.path === currentPath); }
+function currentIndex() { return files[sel]?.path===currentPath ? sel : files.findIndex(f => f.path === currentPath); }
 function globalToLocal(t) {
   let acc = 0;
   for (let i = 0; i < files.length; i++) {
@@ -63,11 +63,14 @@ function renderSeekSegments() {
   const total = totalDuration(), width = $("seek").getBoundingClientRect().width;
   box.replaceChildren(); markers.replaceChildren(); timelineParts = [];
   if (!files.length || total <= 0) { paintSeekHead(0, 0); return; }
+  if(appMode==="cut")rangeViewStart=Math.max(0,Math.min(total-total/rangeZoom,rangeViewStart));
   const gap = files.length > 1 ? Math.min(3, width / (files.length * 6)) : 0;
   const available = Math.max(0, width - gap * (files.length - 1));
   let left = 0, start = 0;
   files.forEach((f, index) => {
-    const duration = f.duration || 0, size = available * duration / total;
+    const zoomed=appMode==="cut" && rangeZoom>1;
+    const duration = zoomed ? total/rangeZoom : f.duration || 0, size = zoomed ? available : available * duration / total;
+    if(zoomed)start=rangeViewStart;
     const part = {index, start, duration, left, width:size, right:left + size};
     timelineParts.push(part);
     const el = document.createElement("i");
@@ -84,10 +87,11 @@ function renderSeekSegments() {
     }
     left += size + gap; start += duration;
   });
-  paintSeekHead(timelinePosition, total);
+  paintSeekHead(timelinePosition, total);paintRangeHandles();
 }
 function timelineXAt(time) {
   if (!timelineParts.length) return 0;
+  if(appMode==="cut" && timelineParts.length===1){const p=timelineParts[0];return Math.max(0,Math.min(p.width,(time-p.start)/p.duration*p.width));}
   const {index,local} = globalToLocal(time);
   const part = timelineParts[index];
   if (index > 0 && local < 1e-6) return (timelineParts[index - 1].right + part.left) / 2;
@@ -95,6 +99,7 @@ function timelineXAt(time) {
 }
 function paintSeekHead(pos, total) {
   timelinePosition = Math.max(0, Math.min(total, pos));
+  $("seekHead").classList.toggle("hide",appMode==="cut"&&rangeZoom>1&&(pos<rangeViewStart||pos>rangeViewStart+total/rangeZoom));
   $("seekHead").style.left = `${timelineXAt(timelinePosition)}px`;
   const cur = currentIndex();
   timelineParts.forEach((part, index) => {
@@ -157,7 +162,9 @@ async function seekGlobal(t, exact) {
       const {index,local} = globalToLocal(Math.max(0, Math.min(totalDuration(), job.time)));
       const file = files[index];
       if (!file) continue;
-      if (file.path !== currentPath) await loadPreview(file.path, file.duration);
+      const changed=sel!==index || file.path!==currentPath;
+      sel=index;
+      if (changed) { render(); await loadPreview(file.path, file.duration); }
       if (globalSeekPending || !files.includes(file) || currentPath !== file.path) continue;
       if (sel !== index) { sel = index; render(); }
       await requestSeek(local, job.exact);
@@ -190,7 +197,7 @@ $("btnLast").onclick = () => seekGlobal(Math.max(0, totalDuration() - 0.05), tru
 // A captured pointer can scrub across every clip and commits an exact seek on release.
 let seekPointer = null;
 $("seek").addEventListener("pointerdown", e => {
-  if (!files.length || busy || e.button !== 0 || seekPointer !== null) return;
+  if (e.target.closest(".range-handle") || !files.length || busy || e.button !== 0 || seekPointer !== null) return;
   e.preventDefault(); $("seek").focus();
   seekPointer = e.pointerId; seekDragging = true;
   $("seek").setPointerCapture(e.pointerId);
@@ -275,7 +282,7 @@ $("btnSnap").onclick = async () => {
     const t = st?.time_pos ?? 0;
     setStatus(`正在截图 ${fmtTC(t)}…`);
     const res = await invoke("capture_frame", {
-      req: { file: currentPath, time: t, output: null, width: null, quality: 95, picture },
+      req: { file: currentPath, time: t, output: null, width: null, quality: 95, picture:effectivePicture(files[currentIndex()]) },
     });
     setStatus(`已保存截图 ${res.output.split(/[\\/]/).pop()} · ${fmtSize(res.bytes)}`, "ok");
     if ($("afterBeep").checked) beep(true);

@@ -116,6 +116,7 @@ pub fn part_path(src: &str, index: usize, ext: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct SplitOptions {
+    pub exact_fast: bool,
     pub target: Option<TargetOverride>,
     pub encode: EncodeOptions,
     pub hw_family: Option<String>,
@@ -127,6 +128,7 @@ pub struct SplitOptions {
 impl Default for SplitOptions {
     fn default() -> Self {
         Self {
+            exact_fast:false,
             target: None,
             encode: EncodeOptions::default(),
             hw_family: None,
@@ -138,6 +140,7 @@ impl Default for SplitOptions {
 
 #[derive(Debug, Clone)]
 pub struct SplitResult {
+    pub exact_cuts:Vec<crate::exact_cut::Report>,
     pub outputs: Vec<String>,
     pub parts: Vec<Part>,
     pub elapsed_ms: u128,
@@ -185,6 +188,7 @@ pub fn split_file_to(
     let mut outputs = Vec::with_capacity(parts.len());
     let n = parts.len();
 
+    let mut exact_cuts=vec![];
     for (i, part) in parts.iter().enumerate() {
         if opts.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
             return Err(MergeError::Cancelled);
@@ -192,6 +196,7 @@ pub fn split_file_to(
         let out = part_path(output_base.unwrap_or(src), part.index, ext);
         let items = vec![TimelineItem::new(src, part.start, part.end)];
         let top = TimelineOptions {
+            exact_fast:opts.exact_fast,
             target: opts.target.clone(),
             encode: opts.encode.clone(),
             hw_family: opts.hw_family.clone(),
@@ -204,7 +209,7 @@ pub fn split_file_to(
 
         // 把「第 i 段内部的进度」换算成总进度
         let done_before: f64 = parts[..i].iter().map(Part::duration).sum();
-        render_timeline(ffmpeg, &items, &infos, &out, &top, |p| {
+        let result=render_timeline(ffmpeg, &items, &infos, &out, &top, |p| {
             let overall = if total_dur > 0.0 {
                 (done_before + p * part.duration()) / total_dur
             } else {
@@ -212,12 +217,14 @@ pub fn split_file_to(
             };
             on_progress(overall.clamp(0.0, 1.0));
         })?;
+        if let Some(report)=result.exact_cut {exact_cuts.push(report);}
         outputs.push(out);
     }
 
     debug_assert_eq!(outputs.len(), n);
     on_progress(1.0);
     Ok(SplitResult {
+        exact_cuts,
         outputs,
         parts,
         elapsed_ms: started.elapsed().as_millis(),

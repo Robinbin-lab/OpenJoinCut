@@ -11,6 +11,10 @@ use crate::{ffmpeg_bin, hardware_cached, to_override, AppState, TargetReq};
 #[derive(Deserialize)]
 pub(crate) struct SplitRequest {
     #[serde(default)]
+    exact_fast:bool,
+    #[serde(default)]
+    source: probe::SourceOptions,
+    #[serde(default)]
     picture: openjoincut_engine::picture::Picture,
     mode: Option<String>,
     /// 源文件
@@ -36,6 +40,7 @@ pub(crate) struct SplitRequest {
 
 #[derive(Serialize)]
 pub(crate) struct SplitSummaryDto {
+    exact_cuts:Vec<openjoincut_engine::exact_cut::Report>,
     outputs: Vec<String>,
     output_bytes: u64,
     part_count: usize,
@@ -57,7 +62,8 @@ pub(crate) async fn split_file(
     let hardware = hardware_cached(&state, &ffmpeg, req.hw.as_deref());
     let ffprobe = probe::ffprobe_from_ffmpeg(&ffmpeg);
 
-    let info = probe::probe(&ffprobe, &req.file).map_err(|e| e.to_string())?;
+    let mut info = probe::probe(&ffprobe, &req.file).map_err(|e| e.to_string())?;
+    req.source.apply(&mut info)?;
 
     let by = match req.by.as_str() {
         "duration" => SplitBy::Duration(req.value.max(0.1)),
@@ -74,7 +80,7 @@ pub(crate) async fn split_file(
     });
 
     req.picture.validate()?;
-    if req.mode.as_deref() == Some("copy") && req.picture.active() { return Err("高速模式不可用：旋转或翻转画面需要重新编码".into()); }
+    if req.mode.as_deref() == Some("copy") && info.picture_override.as_ref().unwrap_or(&req.picture).active() { return Err("高速模式不可用：旋转或翻转画面需要重新编码".into()); }
     if req.mode.as_deref() == Some("copy") {
         if let Some(reason) = openjoincut_engine::plan::fast_timeline_reason(
             std::slice::from_ref(&info), to_override(req.target.as_ref()).as_ref(), req.speed, &ext,
@@ -82,6 +88,7 @@ pub(crate) async fn split_file(
     }
 
     let opts = SplitOptions {
+        exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
             picture: req.picture,
@@ -125,6 +132,7 @@ pub(crate) async fn split_file(
                 .sum();
             let _ = app.emit("split-done", &r.outputs);
             Ok(SplitSummaryDto {
+                exact_cuts:r.exact_cuts,
                 part_count: r.outputs.len(),
                 outputs: r.outputs,
                 output_bytes: bytes,
@@ -133,6 +141,7 @@ pub(crate) async fn split_file(
             })
         }
         Err(openjoincut_engine::MergeError::Cancelled) => Ok(SplitSummaryDto {
+            exact_cuts:vec![],
             outputs: vec![],
             output_bytes: 0,
             part_count: 0,

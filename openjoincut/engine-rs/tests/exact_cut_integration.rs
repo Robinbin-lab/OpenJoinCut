@@ -1,0 +1,28 @@
+use std::{collections::HashMap,process::Command};
+use openjoincut_engine::{probe,timeline::{render_timeline,TimelineItem,TimelineOptions},CancelToken,MergeError};
+fn run(a:&[&str]){let o=Command::new("ffmpeg").args(a).output().unwrap();assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));}
+fn payloads(path:&str)->Vec<String>{let o=Command::new("ffmpeg").args(["-v","error","-i",path,"-map","0:v:0","-c:v","copy","-bsf:v","h264_mp4toannexb,filter_units=pass_types=1-5","-f","framehash","-"]).output().unwrap();assert!(o.status.success());String::from_utf8_lossy(&o.stdout).lines().filter(|s|!s.starts_with('#')).map(|s|s.split(',').nth(5).unwrap().trim().into()).collect()}
+#[test]
+fn exact_boundary_gops_preserve_middle_payload_and_fallback_is_safe(){
+ let d=std::env::temp_dir().join(format!("ojc-exact-{}",std::process::id()));std::fs::create_dir_all(&d).unwrap();let src=d.join("source.mp4");
+ run(&["-v","error","-y","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=8","-f","lavfi","-i","sine=f=440:r=48000:d=8","-f","lavfi","-i","sine=f=880:r=48000:d=8","-map","0:v","-map","1:a","-map","2:a","-c:v","libx264","-profile:v","baseline","-bf","0","-g","30","-keyint_min","30","-sc_threshold","0","-c:a","aac",src.to_str().unwrap()]);
+ let source=src.to_string_lossy().into_owned();let mut info=probe::probe("ffprobe",&source).unwrap();probe::SourceOptions{audio_stream:Some(2),..Default::default()}.apply(&mut info).unwrap();let infos=HashMap::from([(source.clone(),info)]);let items=[TimelineItem::new(source.clone(),0.3,6.7)];let opts=TimelineOptions{exact_fast:true,..Default::default()};
+ for ext in ["mp4","mov"] {
+  let out=d.join(format!("cut.{ext}"));let result=render_timeline("ffmpeg",&items,&infos,out.to_str().unwrap(),&opts,|_|{}).unwrap();let report=result.exact_cut.unwrap();assert!(report.fallback_reason.is_none(),"{report:?}");assert_eq!((report.copied_frames,report.encoded_frames),(150,42));
+  let before=payloads(&source);let after=payloads(out.to_str().unwrap());assert_eq!(after.len(),192);assert_eq!(&after[21..171],&before[30..180],"interior GOPs were not copied");
+  let result=probe::probe("ffprobe",out.to_str().unwrap()).unwrap();assert!((result.duration-6.4).abs()<0.03);assert!(result.audio.is_some());
+  let tag=Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries","stream=codec_tag_string","-of","csv=p=0",out.to_str().unwrap()]).output().unwrap();assert_eq!(String::from_utf8_lossy(&tag.stdout).trim(),"avc1");
+  let decoded=Command::new("ffmpeg").args(["-v","error","-ss","0.5","-i",out.to_str().unwrap(),"-t","0.5","-map","0:a:0","-ac","1","-ar","48000","-f","f32le","-"]).output().unwrap();assert!(decoded.status.success());let samples:Vec<f32>=decoded.stdout.chunks_exact(4).map(|c|f32::from_le_bytes(c.try_into().unwrap())).collect();let crossings=samples.windows(2).filter(|w|w[0]<0.&&w[1]>=0.).count();assert!((crossings as i32-440).abs()<3,"wrong selected audio tone: {crossings}");
+ }
+ // Both one-sided boundaries must declare the source and encoded SPS upfront.
+ for (name,start,end,copied,encoded) in [("head",0.3,7.0,180,21),("tail",0.0,6.7,180,21),("aligned",1.0,6.0,150,0)] {
+  let out=d.join(format!("{name}.mp4"));let r=render_timeline("ffmpeg",&[TimelineItem::new(source.clone(),start,end)],&infos,out.to_str().unwrap(),&opts,|_|{}).unwrap();
+  let report=r.exact_cut.unwrap();assert!(report.fallback_reason.is_none(),"{name}: {report:?}");assert_eq!((report.copied_frames,report.encoded_frames),(copied,encoded));assert_eq!(payloads(out.to_str().unwrap()).len(),copied+encoded);
+ }
+ let multi=d.join("multi.mp4");let r=render_timeline("ffmpeg",&[TimelineItem::new(source.clone(),0.3,3.7),TimelineItem::new(source.clone(),4.3,6.7)],&infos,multi.to_str().unwrap(),&opts,|_|{}).unwrap();let report=r.exact_cut.unwrap();assert!(report.fallback_reason.is_none(),"{report:?}");assert_eq!((report.copied_frames,report.encoded_frames),(90,84));assert_eq!(payloads(multi.to_str().unwrap()).len(),174);
+ let mut muted=infos.clone();probe::SourceOptions{audio_stream:Some(-1),..Default::default()}.apply(muted.get_mut(&source).unwrap()).unwrap();let mute_out=d.join("mute.mp4");let r=render_timeline("ffmpeg",&items,&muted,mute_out.to_str().unwrap(),&opts,|_|{}).unwrap();assert!(r.exact_cut.unwrap().fallback_reason.is_none());assert!(probe::probe("ffprobe",mute_out.to_str().unwrap()).unwrap().audio.is_none());
+ let short=d.join("short.mp4");let r=render_timeline("ffmpeg",&[TimelineItem::new(source.clone(),0.3,0.7)],&infos,short.to_str().unwrap(),&opts,|_|{}).unwrap();assert!(r.exact_cut.unwrap().fallback_reason.unwrap().contains("GOP"));assert_eq!(payloads(short.to_str().unwrap()).len(),12);
+ let out=d.join("cancel.mp4");std::fs::write(&out,b"old export").unwrap();let token=CancelToken::new();let r=render_timeline("ffmpeg",&items,&infos,out.to_str().unwrap(),&TimelineOptions{cancel:Some(token.clone()),..opts.clone()},|p|{if p>0.1{token.cancel();}});assert!(matches!(r,Err(MergeError::Cancelled)));assert_eq!(std::fs::read(&out).unwrap(),b"old export");
+ let b=d.join("bframes.mp4");run(&["-v","error","-y","-i",&source,"-c:v","libx264","-bf","3","-c:a","copy",b.to_str().unwrap()]);let bs=b.to_string_lossy().into_owned();let bi=probe::probe("ffprobe",&bs).unwrap();let bm=HashMap::from([(bs.clone(),bi)]);let out=d.join("fallback.mp4");let r=render_timeline("ffmpeg",&[TimelineItem::new(bs,0.3,6.7)],&bm,out.to_str().unwrap(),&opts,|_|{}).unwrap();assert!(r.exact_cut.unwrap().fallback_reason.is_some());assert_eq!(payloads(out.to_str().unwrap()).len(),192);
+ if std::env::var_os("OJC_KEEP_EXACT_FIXTURES").is_none(){std::fs::remove_dir_all(d).unwrap();}else{println!("fixture: {}",d.display());}
+}

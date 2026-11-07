@@ -4,7 +4,7 @@
   <p><strong>Cut, split, and join videos on your own computer.</strong></p>
   <p>Copy compatible streams without re-encoding. Encode when needed. Save your work as a project.</p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.3">Download the Mac beta</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4">Download the Mac beta</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
 </div>
 
 ## What is OpenJoinCut?
@@ -19,7 +19,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 
 | Item | Status |
 | --- | --- |
-| Version | **0.2.0 Beta 3** — HE-AAC timing repair, corrected removal confirmations, and actual app screenshots |
+| Version | **0.2.0 Beta 4** — audio export and project persistence, per-clip transforms, range handles, and precise smart cutting |
 | Supported package | **Apple Silicon Macs, macOS 27.0 or later** |
 | Downloads | DMG and ZIP, including FFmpeg, libmpv, and required native dependencies |
 | End-user dependencies | No Homebrew, Rust, or developer tools required |
@@ -27,7 +27,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 | Language | The application UI is currently Simplified Chinese; project documentation is available in Chinese and English |
 | Other platforms | No validated Intel Mac, older macOS, or Windows package is included in this release |
 
-Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.3). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
+Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
 
 Because this beta is **not notarized**, macOS may block its first launch. After verifying that the download came from this project, open **System Settings → Privacy & Security** and use **Open Anyway** for the blocked application. Managed devices may prevent this override. Do not disable Gatekeeper globally. Additional [installation notes](docs/INSTALL.md) are currently in Chinese.
 
@@ -65,7 +65,8 @@ The same dialog shows a real export's progress, elapsed time, estimated time rem
 | Native preview | libmpv playback, pause, seeking, frame stepping, volume control, and frame capture |
 | Picture and export controls | Rotation, flipping, dimensions, frame rate, encoding quality, playback speed, and available VideoToolbox hardware encoding |
 | Projects | Save clip references, order, intervals, picture adjustments, and export settings; reopen recent projects, recover sessions, and relink missing media |
-| Editing convenience | Undo/redo, keyboard shortcuts, a resizable file/preview split, and a settings window with export defaults |
+| Audio export | Choose one audio track per material or omit audio; preview and all export routes use that choice, which is saved with the project |
+| Editing convenience | Range handles, 1–32× timeline zoom, undo/redo, shortcuts, resizable panes and export defaults |
 | Export results | Configuration, progress, cancellation, errors, and completion in the same dialog, with actions to play the output or open its folder |
 
 The export UI currently offers **MP4, MKV, and MOV** containers. Available processing strategies depend on source codecs, stream properties, and compatibility with the selected container.
@@ -81,6 +82,10 @@ The export UI currently offers **MP4, MKV, and MOV** containers. Available proce
 The dialog shows whether high-speed mode is available. **Lossless stream copying does not guarantee frame-accurate cuts at arbitrary positions.** A start point may snap to a keyframe, and an end point may retain reference frames needed for decoding. Use encoding when exact boundaries matter.
 
 The direct-join path also handles chapter offsets, timestamps at clip boundaries, and display aspect ratio. Performance depends on the media, storage device, and settings; no fixed speed multiplier is promised.
+
+### Optional precise smart cutting
+
+In Smart mode, **Try precise high-speed cutting** re-encodes boundary GOPs and copies complete interior GOPs. The initial scope is H.264 Baseline, 8-bit yuv420p, no B-frames, constant 24/25/30/50/60 fps, square pixels, unchanged picture settings, and MP4/MOV output. Selected audio is re-encoded, so this is not wholly lossless. Unsupported inputs, short ranges, or failed timestamp/decode checks fall back to frame-accurate full encoding. The result page reports the actual route. Short clips may be slower than full hardware encoding.
 
 ### H.264 B-frame timestamp checks
 
@@ -136,10 +141,11 @@ See [BUILD.md](docs/BUILD.md) for the release workflow (currently in Chinese). P
 
 ## Validation and limitations
 
-Beta 3 passed **156 Rust tests, 54 UI/interaction checks, and 13 exported-file/capture checks**. An actual H.264 / HE-AAC timing anomaly was repaired and verified through complete packet-payload comparisons, full decoding, and a system-decoder picture-order sample. Removal tests cover unchanged state while awaiting confirmation, cancellation, confirmation, and undo; original media is never deleted.
+Beta 4 passed **161 Rust tests, 57 UI/interaction checks, and 14 exported-file/capture checks**. Distinct synthetic audio tones verify stream selection across copy, hybrid, encoding, cutting, splitting, and B-frame repair, including muted segments and project restoration. Precise smart-cut outputs pass FFmpeg and macOS system decoding; the 150 copied interior frames decode identically to the source.
 
 - A separate, freshly configured Mac has not yet been tested. Intel Macs, older macOS versions, and Windows releases still need adaptation and validation.
-- Video/audio track selection currently affects preview; export defaults to the first corresponding source track.
+- Each material exports one selected audio track (the first by default), or no audio. Multiple simultaneous audio tracks, subtitles and attachments are not preserved. Video track selection still affects preview only; export uses the first video track.
+- Picture rotation/flips can be applied per material or to all materials. Project v3 stores these overrides and audio choices and reads v1/v2 projects; older versions cannot read v3 projects.
 - High-speed cutting, mixed joining, and B-frame repair have input/format restrictions. Lossless processing is not available for every input.
 - This is a beta distribution without Developer ID signing or Apple notarization.
 

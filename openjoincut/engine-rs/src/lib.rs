@@ -22,6 +22,7 @@ pub mod probe;
 pub mod proc;
 pub mod split;
 pub mod timeline;
+pub mod exact_cut;
 mod workdir;
 mod output;
 
@@ -114,6 +115,8 @@ mod tail_tests {
 
 #[derive(Debug, Clone, Default)]
 pub struct MergeOptions {
+    /// Per input output audio and picture selections; an empty list uses defaults.
+    pub sources: Vec<probe::SourceOptions>,
     /// Explicit opt-in for the supported H.264 PTS repair. Default is false.
     pub repair_bframes: bool,
     pub mode: Mode,
@@ -256,8 +259,11 @@ where
         .unwrap_or_else(|| probe::ffprobe_from_ffmpeg(ffmpeg));
 
     let mut inputs: Vec<MediaInfo> = Vec::with_capacity(files.len());
-    for f in files {
-        inputs.push(probe::probe(&ffprobe, f).map_err(MergeError::Probe)?);
+    if !options.sources.is_empty() && options.sources.len()!=files.len() { return Err(MergeError::Io("素材设置数量与输入不一致".into())); }
+    for (index,f) in files.iter().enumerate() {
+        let mut input=probe::probe(&ffprobe, f).map_err(MergeError::Probe)?;
+        if let Some(source)=options.sources.get(index) { source.apply(&mut input).map_err(MergeError::Io)?; }
+        inputs.push(input);
     }
 
     let hardware = options
@@ -289,7 +295,7 @@ where
         // affected inputs first, then apply the user's encoding/output settings.
         if options.repair_bframes && plan.strategy != Strategy::CopyConcat {
             for (idx, input) in inputs.iter().enumerate() {
-                let report = bframes::inspect(&input.file).map_err(MergeError::Io)?;
+                let report = bframes::inspect_audio(&input.file,input.audio_native_index()).map_err(MergeError::Io)?;
                 if report.anomaly && report.status != "repairable" {
                     return Err(MergeError::Io("检测到当前规则无法安全修复的时间戳异常；请取消修复或更换素材".into()));
                 }
@@ -302,6 +308,7 @@ where
                     return Err(MergeError::Io("素材检测结果已变化，请重新检测".into()));
                 }
                 execution_plan.inputs[idx] = probe::probe(&ffprobe, &fixed).map_err(MergeError::Probe)?;
+                execution_plan.inputs[idx].picture_override=input.picture_override.clone();
                 prepared += 1;
             }
             diagnostics = Some(serde_json::json!({"route":"repair-then-process", "repaired_timestamp_files":prepared,
@@ -321,7 +328,20 @@ where
                     if options.repair_bframes {
                         return Err(MergeError::Io("当前组合无法直接无损修复，请选择编码模式后重试（将重新编码）".into()));
                     }
-                    let args = direct_concat::command(ffmpeg, &inputs, output, &work)?;
+                    let mut portable=inputs.clone();
+                    // The concat demuxer requires a uniform stream layout. Normalize
+                    // stream selection losslessly before its portable fallback.
+                    if inputs.iter().any(|i|i.audio_tracks.len()>1 || (i.audio.is_none()&&!i.audio_tracks.is_empty())) {
+                        for (index,input) in inputs.iter().enumerate() {
+                            let selected=work.join(format!("selected_{index}.mkv")).to_string_lossy().into_owned();
+                            let mut args=vec!["-v".into(),"warning".into(),"-y".into(),"-progress".into(),"pipe:1".into(),"-i".into(),input.file.clone(),"-map".into(),"0:v:0".into()];
+                            input.map_audio(&mut args,0);
+                            args.extend(["-map_metadata".into(),"0".into(),"-map_chapters".into(),"0".into(),"-c".into(),"copy".into(),selected.clone()]);
+                            run_ffmpeg(ffmpeg,&args,"select audio",input.duration,cancel.as_ref(),|_|{})?;
+                            portable[index]=probe::probe(&ffprobe,&selected).map_err(MergeError::Probe)?;
+                        }
+                    }
+                    let args = direct_concat::command(ffmpeg, &portable, output, &work)?;
                     run_ffmpeg(ffmpeg, &args, "direct-concat", total, cancel.as_ref(), &mut progress)?;
                     diagnostics = Some(serde_json::json!({"route":"concat-demuxer"}));
                 }
@@ -332,7 +352,8 @@ where
                     let action = plan.actions[idx];
                     let seg = work.join(format!("seg_{idx:04}.ts"));
                     let seg_str = seg.to_string_lossy().into_owned();
-                    let args = command::build_segment(input, &plan.target, action, &seg_str, &options.encode);
+                    let args = command::build_segment_with_audio(input, &plan.target, action, &seg_str, &options.encode,
+                        execution_plan.inputs.iter().any(|i|i.audio.is_some()));
                     run_ffmpeg(
                         ffmpeg,
                         &args,

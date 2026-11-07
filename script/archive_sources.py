@@ -16,7 +16,7 @@ for item in manifest:
     if recipe.exists():shutil.copy2(recipe,stage/'native'/item['component']/recipe.name)
 shutil.copy2(source/'manifest.json',stage/'native/manifest.json')
 (stage/'cargo-vendor-config.toml').write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "../rust-vendor"\n')
-(stage/'README.txt').write_text('''OpenJoinCut 0.2.0 Beta 3 corresponding sources
+(stage/'README.txt').write_text('''OpenJoinCut 0.2.0 Beta 4 corresponding sources
 
 OpenJoinCut/: application source and build scripts (MIT); combined binary distribution GPL-3.0-or-later.
 native/: upstream archives, patches, source manifest/checksums and Homebrew build recipes.
@@ -32,7 +32,7 @@ in the source manifest. No Apple SDK or user media is included.
 def portable(info):
     info.uid=info.gid=0;info.uname=info.gname='';info.mtime=0;info.pax_headers={}
     return info
-out=ROOT/'release/OpenJoinCut-0.2.0-beta.3-corresponding-sources.tar.gz'
+out=ROOT/'release/OpenJoinCut-0.2.0-beta.4-corresponding-sources.tar.gz'
 with tarfile.open(out,'w:gz',compresslevel=6) as archive:
     archive.add(stage,arcname='corresponding-sources',filter=portable)
 print(json.dumps({'source_archives':len(manifest),'bytes':out.stat().st_size}))

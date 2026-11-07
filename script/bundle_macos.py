@@ -85,7 +85,7 @@ def bundle(app, prefix, overrides=None):
     data = plistlib.loads(info.read_bytes()); data["LSMinimumSystemVersion"] = minimum
     data["CFBundleVersion"] = "6"; data["CFBundleName"] = data["CFBundleDisplayName"] = "OpenJoinCut"
     info.write_bytes(plistlib.dumps(data))
-    manifest = {"product":"OpenJoinCut", "release":"0.2.0-beta.3", "architecture":"arm64", "minimum_macos":minimum,
+    manifest = {"product":"OpenJoinCut", "release":"0.2.0-beta.4", "architecture":"arm64", "minimum_macos":minimum,
                 "libraries":sorted(p.name for p in frameworks.iterdir()), "components":[]}
     license_root = contents / "Resources/Licenses"; license_root.mkdir(parents=True, exist_ok=True)
     for name, cellar in sorted(formulas.items()):

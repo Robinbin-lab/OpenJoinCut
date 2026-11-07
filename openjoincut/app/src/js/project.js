@@ -7,11 +7,11 @@ const videoFilters = [{name:"视频",extensions:["mp4","mov","mkv","avi","webm",
 const projectClone = v => JSON.parse(JSON.stringify(v));
 function projectSnapshot() {
   return {
-    format:"OpenJoinCut Project", version:2, mode:appMode, picture:projectClone(picture),
-    files:files.map(f => ({path:f.path,relative_path:null})), selected:sel >= 0 && sel < files.length ? sel : null,
+    format:"OpenJoinCut Project", version:3, mode:appMode, picture:projectClone(picture),
+    files:files.map(f => ({path:f.path,relative_path:null,source:sourceOptions(f)})), selected:sel >= 0 && sel < files.length ? sel : null,
     segments:segments.map(s => ({start:s.start,end:s.end})), mark_in:markIn, mark_out:markOut,
     split:{by:$("splitBy").value,value:Number($("splitValue").value)},
-    export:{mode:$("mode").value,format:outExt(),codec:$("qCodec").value,hw:$("hw").value,
+    export:{exact_fast:$("exactFast").checked,mode:$("mode").value,format:outExt(),codec:$("qCodec").value,hw:$("hw").value,
       width:numOrNull($("tw").value),height:numOrNull($("th").value),fps:numOrNull($("tfps").value),
       quality:numOrNull($("quality").value),bitrate_kbps:numOrNull($("bitrate").value),
       audio_bitrate_kbps:numOrNull($("abitrate").value),threads:numOrNull($("threads").value),speed:currentSpeed(),
@@ -74,6 +74,8 @@ async function runProjectAction(action) {
   finally { projectWorking=false; for (const selector of [".body",".titlebar",".bottombar"]) document.querySelector(selector).inert=false; updateProjectState(); }
 }
 async function saveProjectCore(path=null,saveAs=false) {
+  const deadline=performance.now()+10000;
+  while((globalSeekRunning||seekBusy)&&performance.now()<deadline)await new Promise(r=>setTimeout(r,20));
   if (globalSeekRunning || seekBusy) { setStatus("请等待定位完成后保存工程", "warn"); return false; }
   if (!path) path = !saveAs && projectPath ? projectPath : await save({
     title:"保存 OpenJoinCut 工程",defaultPath:projectPath || `${files[0]?.name || "未命名工程"}.obcut`,filters:projectFilters
@@ -116,6 +118,7 @@ function restoreExportSettings(e) {
   $("speedHint").style.display=e.speed===1 ? "none" : "";
   $("speedHint").textContent=`输出时长将变为原来的 ${(1/e.speed).toFixed(2)} 倍（需重新编码）`;
   for (const [id,key] of [["toneMap","tone_map"],["gpuDecode","gpu_decode"],["afterBeep","after_beep"],["afterOpen","after_open"]]) $(id).checked=e[key];
+  $("exactFast").checked=!!e.exact_fast;
   $("repairBframes").checked=false; // Recheck the actual media before enabling a saved repair request.
   $("outName").value=e.output.name; $("outDir").value=e.output.folder;
   Object.assign(outputNameState,{key:files.length ? `${appMode}:${files[0].path.replace(/\\/g,"/")}` : "",
@@ -130,8 +133,8 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
   planGeneration++; bframeVersion++; bframeKey=""; bframeRequest=null; bframeReports=[];
   fastFallbackReason="";
   await invoke("preview_detach"); previewReady=false; currentPath="";
-  files=[]; sel=-1; switchMode(document.mode);
-  files=probed; sel=document.selected ?? (files.length ? 0 : -1);
+  files=[]; sel=-1; rangeZoom=1;rangeViewStart=0; switchMode(document.mode);
+  files=probed.map((f,i)=>({...f,source:projectClone(document.files[i]?.source||{})})); sel=document.selected ?? (files.length ? 0 : -1);
   for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
   segments=projectClone(document.segments); markIn=document.mark_in; markOut=document.mark_out;
   segSel=segments.length ? 0 : -1;
@@ -141,6 +144,7 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
   render(); renderSegments();
   if (files.length) await loadPreview(files[Math.max(0,sel)].path,files[Math.max(0,sel)].duration);
   const warnings=[];
+  files.forEach((f,i)=>{const audio=sourceOptions(f).audio_stream;if(audio!==null&&audio!==-1&&!f.audio_tracks?.some(t=>t.index===audio))warnings.push(`素材 ${i+1} 的原音轨已不存在，请在音轨设置中重新选择后导出。`);});
   if (document.export.tone_map && (!hwInfo?.tone_map_available || appMode!=="join")) {
     $("toneMap").checked=false; warnings.push("当前模式或 FFmpeg 不支持色调映射，已关闭该项。");
   }

@@ -10,7 +10,8 @@ const timingReasons = {
 };
 async function refreshBframes() {
   const paths = files.map(f => f.path);
-  const key = JSON.stringify([appMode, paths]);
+  const sources=files.map(sourceOptions);
+  const key = JSON.stringify([appMode, paths,sources.map(s=>s.audio_stream)]);
   if (key !== bframeKey) {
     bframeKey = key; bframeVersion++; bframeReports = []; bframeRequest = null;
     bframeDefaultApplied = false;
@@ -22,7 +23,7 @@ async function refreshBframes() {
   $("repairBframes").disabled = true;
   $("bframeStatus").textContent = "正在检测…";
   $("bframeHint").textContent = "正在检查 B 帧显示顺序与时间戳，不会改动源文件。";
-  if (!bframeRequest) bframeRequest = invoke("inspect_bframes", {paths});
+  if (!bframeRequest) bframeRequest = invoke("inspect_bframes", {paths,sources});
   const request = bframeRequest;
   try {
     const reports = await request;

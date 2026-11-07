@@ -70,3 +70,18 @@ fn source_display_matrix_precedes_user_rotation() {
         assert_eq!(probe("ffprobe",&out.to_string_lossy()).unwrap().video.rotate,0,"export must bake the orientation only once");
     }
 }
+
+#[test]
+fn duplicate_materials_keep_independent_picture_overrides() {
+    use openjoincut_engine::probe::SourceOptions;
+    let f=Fixture::new("per-material");let out=f.0.join("joined.mp4");
+    let rotated=Picture{rotation:180,..Default::default()};
+    smart_merge("ffmpeg",&[f.source(),f.source()],&out.to_string_lossy(),&MergeOptions{
+        hardware:Some(Hardware::cpu()),sources:vec![SourceOptions{picture:Some(rotated.clone()),..Default::default()},SourceOptions::default()],..Default::default()
+    },|_|{}).unwrap();
+    for (time,expected_picture) in [(0.5,rotated),(1.5,Picture::default())] {
+        let frame=f.0.join(format!("frame-{time}.png"));
+        capture_frame("ffmpeg",&out.to_string_lossy(),&frame.to_string_lossy(),&CaptureOptions{time,..Default::default()}).unwrap();
+        assert_eq!(quadrants(&frame),expected(&expected_picture));
+    }
+}

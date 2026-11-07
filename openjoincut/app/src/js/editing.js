@@ -1,14 +1,15 @@
 let picture={rotation:0,flip_horizontal:false,flip_vertical:false}, pictureApplying=false, segmentEditing=-1;
-function pictureActive(){return picture.rotation!==0 || picture.flip_horizontal || picture.flip_vertical;}
-function pictureLabel(){return [picture.rotation?`顺时针 ${picture.rotation}°`:null,picture.flip_horizontal?"水平翻转":null,picture.flip_vertical?"垂直翻转":null].filter(Boolean).join(" · ")||"原画面";}
+function pictureActive(p=effectivePicture()){return p.rotation!==0 || p.flip_horizontal || p.flip_vertical;}
+function pictureLabel(p=effectivePicture()){return [p.rotation?`顺时针 ${p.rotation}°`:null,p.flip_horizontal?"水平翻转":null,p.flip_vertical?"垂直翻转":null].filter(Boolean).join(" · ")||"原画面";}
 function paintPicture(){
   $("pictureOpen").textContent=pictureActive()?`画面调整 · ${pictureLabel()}`:"画面调整";
   $("pictureOpen").classList.toggle("active",pictureActive());$("pictureOpen").disabled=!files.length||busy||projectWorking;
 }
-async function applyPreviewPicture(){if(currentPath)await invoke("preview_picture",{picture});}
+async function applyPreviewPicture(){if(currentPath)await invoke("preview_picture",{picture:effectivePicture()});}
 function openPicture(){
   if(!files.length||busy||projectWorking||document.querySelector("dialog[open]"))return;
-  $("pictureRotation").value=String(picture.rotation);$("pictureHorizontal").checked=picture.flip_horizontal;$("pictureVertical").checked=picture.flip_vertical;
+  const p=effectivePicture();$("pictureScope").value="current";
+  $("pictureRotation").value=String(p.rotation);$("pictureHorizontal").checked=p.flip_horizontal;$("pictureVertical").checked=p.flip_vertical;
   $("pictureError").textContent="";$("pictureDialog").showModal();syncPreviewVisible();
 }
 $("pictureOpen").onclick=openPicture;
@@ -17,12 +18,14 @@ $("pictureCancel").onclick=()=>{if(!pictureApplying)$("pictureDialog").close();}
 $("pictureDialog").addEventListener("cancel",e=>{if(pictureApplying)e.preventDefault();});
 $("pictureApply").onclick=async()=>{
   if(pictureApplying)return;pictureApplying=true;$("pictureApply").disabled=true;
-  const previous=picture;
+  const previous=projectClone(picture), sources=files.map(sourceOptions);
   try{
-    picture={rotation:Number($("pictureRotation").value),flip_horizontal:$("pictureHorizontal").checked,flip_vertical:$("pictureVertical").checked};
+    const next={rotation:Number($("pictureRotation").value),flip_horizontal:$("pictureHorizontal").checked,flip_vertical:$("pictureVertical").checked};
+    if($("pictureScope").value==="all"){picture=next;files.forEach(f=>{f.source={...sourceOptions(f),picture:null};});}
+    else {const f=files[Math.max(0,sel)];f.source={...sourceOptions(f),picture:next};}
     await applyPreviewPicture();await refreshPlan();paintPicture();historyCommit();updateProjectState();
     $("pictureDialog").close();setStatus(pictureActive()?"画面调整已应用，导出将重新编码":"已恢复原画面","ok");
-  }catch(e){picture=previous;$("pictureError").textContent=`画面调整未应用：${e}`;}
+  }catch(e){picture=previous;files.forEach((f,i)=>f.source=sources[i]);await applyPreviewPicture().catch(()=>{});$("pictureError").textContent=`画面调整未应用：${e}`;}
   finally{pictureApplying=false;$("pictureApply").disabled=false;}
 };
 function parseTime(text){
@@ -33,6 +36,7 @@ function parseTime(text){
 const editTime=t=>t==null?"":Number(t.toFixed(6)).toString();
 function validRange(a,b){return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>a&&b<=((files[0]?.duration||0)+0.000001);}
 function paintRange(){
+  paintRangeHandles();
   $("cutRange").classList.toggle("hide",appMode!=="cut");
   if(document.activeElement!==$("markInInput")&&!$("markInInput").hasAttribute("aria-invalid"))$("markInInput").value=editTime(markIn);
   if(document.activeElement!==$("markOutInput")&&!$("markOutInput").hasAttribute("aria-invalid"))$("markOutInput").value=editTime(markOut);

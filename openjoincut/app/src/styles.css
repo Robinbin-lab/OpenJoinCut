@@ -386,3 +386,15 @@ button:disabled{opacity:.38;}
 
 #pictureOpen {max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 input[aria-invalid="true"] {border-color:#ffaaa1;outline-color:#ffaaa1}
+/* Source choices keep long file names readable without widening the dialog. */
+#audioDialog{width:min(680px,90vw)}
+.source-audio-row{display:grid;gap:8px;padding:14px 0;border-bottom:1px solid var(--border,#495666)}
+.source-audio-row label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e3eaf5}
+.source-audio-row select{width:100%;min-width:0}
+#audioError{color:#ffb6ae}
+.range-band{position:absolute;top:0;height:100%;background:#60c8ff55;border-block:1px solid #8bd8ff;pointer-events:none}
+.range-handle{position:absolute;z-index:4;top:-5px;width:18px;height:24px;padding:0;border:1px solid #b9e8ff;border-radius:3px;background:#387fc1;color:white;font-weight:900;cursor:ew-resize;transform:translateX(-50%);touch-action:none}
+.range-handle.offscreen{opacity:.4}.range-handle:focus-visible{outline:2px solid #ffd471;outline-offset:2px}
+.range-tools{display:flex;align-items:center;gap:7px;padding:0 12px 6px;color:#b9c8dc;font-size:11px;min-width:0}
+#rangeView{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#rangeZoomLabel{min-width:24px;text-align:center}.range-tools .btn-mini{padding:2px 8px;min-height:24px}
+#exactFastPanel{padding:10px 0;border-block:1px solid #465464}#exactFastPanel .pref-note{margin:8px 0}

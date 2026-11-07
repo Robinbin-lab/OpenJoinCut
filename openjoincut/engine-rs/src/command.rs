@@ -215,10 +215,11 @@ pub fn video_filter_chain(i: &MediaInfo, t: &Target, opts: &EncodeOptions) -> Ve
         c.push("hwdownload".into());
         c.push("format=nv12".into());
     }
-    c.extend(opts.picture.filters());
+    let picture = i.picture_override.as_ref().unwrap_or(&opts.picture);
+    c.extend(picture.filters());
     let (w,h)=i.video.display_dimensions();
-    let (w,h)=opts.picture.dimensions(w,h);
-    let scaled = opts.picture.active() || w != t.video.width || h != t.video.height;
+    let (w,h)=picture.dimensions(w,h);
+    let scaled = picture.active() || w != t.video.width || h != t.video.height;
     if scaled {
         c.push(format!(
             "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos",
@@ -265,6 +266,7 @@ pub(crate) fn build_encode_timeline(plan: &Plan, out: &str, opts: &EncodeOptions
 }
 fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges: Option<&[(f64, f64)]>) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
+    let has_audio = plan.inputs.iter().any(|i|i.audio.is_some());
     let atempo = atempo_suffix(opts);
     let speed = normalize_speed(opts.speed);
     for (idx, i) in plan.inputs.iter().enumerate() {
@@ -281,22 +283,22 @@ fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges
         let audio_end = if speed != 1.0 || ranges.is_some() {
             format!(",apad,atrim=duration={speed_duration:.6}")
         } else { String::new() };
-        match &i.audio {
+        if has_audio { match &i.audio {
             Some(_) => parts.push(format!(
-                "[{idx}:a:0]aresample={AUDIO_RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{atempo}{audio_end},asetpts=N/SR/TB[a{idx}]"
+                "[{idx}:{audio}]aresample={AUDIO_RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{atempo}{audio_end},asetpts=N/SR/TB[a{idx}]", audio=i.audio_spec()
             )),
             None => parts.push(format!(
                 "anullsrc=r={AUDIO_RATE}:cl=stereo,atrim=0:{:.6},asetpts=N/SR/TB[a{idx}]",
                 i.duration / speed
             )),
-        }
+        } }
     }
     let labels: String = (0..plan.inputs.len())
-        .map(|i| format!("[v{i}][a{i}]"))
+        .map(|i| if has_audio {format!("[v{i}][a{i}]")}else{format!("[v{i}]")})
         .collect();
     parts.push(format!(
-        "{labels}concat=n={}:v=1:a=1[vout][aout]",
-        plan.inputs.len()
+        "{labels}concat=n={}:v=1:a={}[vout]{}",
+        plan.inputs.len(), if has_audio{1}else{0}, if has_audio{"[aout]"}else{""}
     ));
 
     let mut args: Vec<String> = vec![
@@ -313,10 +315,11 @@ fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges
         args.extend(["-fflags".into(), "+genpts".into(), "-i".into(), i.file.clone()]);
     }
     args.extend(["-filter_complex".into(), parts.join(";")]);
-    args.extend(["-map".into(), "[vout]".into(), "-map".into(), "[aout]".into()]);
+    args.extend(["-map".into(), "[vout]".into()]);
+    if has_audio { args.extend(["-map".into(), "[aout]".into()]); }
     args.extend(encoder_args(&plan.target.codec, &plan.target.encoder, opts));
     args.extend(["-pix_fmt".into(), plan.target.video.pix_fmt.clone()]);
-    args.extend(audio_encode_args(opts));
+    if has_audio { args.extend(audio_encode_args(opts)); }
     args.extend(["-fps_mode".into(), "cfr".into()]);
     crate::container::push_muxer(&mut args, out);
     args.push(out.into());
@@ -331,6 +334,10 @@ pub fn build_segment(
     out_ts: &str,
     opts: &EncodeOptions,
 ) -> Vec<String> {
+    build_segment_with_audio(input,target,action,out_ts,opts,true)
+}
+pub(crate) fn build_segment_with_audio(input:&MediaInfo,target:&Target,action:FileAction,out_ts:&str,
+    opts:&EncodeOptions, want_audio:bool) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-hide_banner".into(), "-y".into(),
         "-v".into(), "warning".into(),
@@ -339,20 +346,23 @@ pub fn build_segment(
     match action {
         FileAction::Copy => {
             args.extend(["-fflags".into(), "+genpts".into(), "-i".into(), input.file.clone()]);
-            args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into()]);
+            args.extend(["-map".into(), "0:v:0".into()]);
+            input.map_audio(&mut args, 0);
             args.extend(["-c".into(), "copy".into()]);
             args.extend(["-f".into(), "mpegts".into(), out_ts.into()]);
         }
         FileAction::Remux => {
             args.extend(["-fflags".into(), "+genpts".into(), "-i".into(), input.file.clone()]);
             if input.audio.is_some() {
-                args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a:0".into()]);
+                args.extend(["-map".into(), "0:v:0".into()]);
+                input.map_audio(&mut args, 0);
                 args.extend(["-c:v".into(), "copy".into()]);
                 args.extend(["-af".into(), format!(
                     "aresample={AUDIO_RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{at},asetpts=N/SR/TB",
                     at = atempo_suffix(opts)
                 )]);
-            } else {
+                args.extend(audio_encode_args(opts));
+            } else if want_audio {
                 args.extend([
                     "-f".into(), "lavfi".into(),
                     "-t".into(), format!("{:.6}", input.duration / normalize_speed(opts.speed)),
@@ -361,6 +371,8 @@ pub fn build_segment(
                 args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
                 args.extend(["-c:v".into(), "copy".into()]);
                 args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", audio_bitrate(opts))]);
+            } else {
+                args.extend(["-map".into(),"0:v:0".into(),"-c:v".into(),"copy".into()]);
             }
             args.extend(["-f".into(), "mpegts".into(), out_ts.into()]);
         }
@@ -376,11 +388,11 @@ pub fn build_segment(
             args.extend(["-fflags".into(), "+genpts".into(), "-i".into(), input.file.clone()]);
             if input.audio.is_some() {
                 args.extend(["-filter_complex".into(), format!(
-                    "[0:v]{vchain}[v];[0:a]aresample={AUDIO_RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{at},asetpts=N/SR/TB[a]",
-                    at = atempo_suffix(opts)
+                    "[0:v]{vchain}[v];[0:{audio}]aresample={AUDIO_RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{at},asetpts=N/SR/TB[a]",
+                    at = atempo_suffix(opts), audio=input.audio_spec()
                 )]);
                 args.extend(["-map".into(), "[v]".into(), "-map".into(), "[a]".into()]);
-            } else {
+            } else if want_audio {
                 args.extend([
                     "-f".into(), "lavfi".into(),
                     "-t".into(), format!("{:.6}", input.duration / normalize_speed(opts.speed)),
@@ -389,10 +401,12 @@ pub fn build_segment(
                 args.extend(["-filter_complex".into(), format!("[0:v]{vchain}[v]")]);
                 args.extend(["-map".into(), "[v]".into(), "-map".into(), "1:a:0".into()]);
                 args.extend(["-shortest".into()]);
+            } else {
+                args.extend(["-filter_complex".into(),format!("[0:v:0]{vchain}[v]"),"-map".into(),"[v]".into()]);
             }
             args.extend(encoder_args(&target.codec, &target.encoder, opts));
             args.extend(["-pix_fmt".into(), target.video.pix_fmt.clone()]);
-            args.extend(audio_encode_args(opts));
+            if want_audio { args.extend(audio_encode_args(opts)); }
             args.extend(["-f".into(), "mpegts".into(), out_ts.into()]);
         }
     }
@@ -530,6 +544,7 @@ mod tests {
 
     fn media(w: u32, h: u32, fps: f64, audio: bool, dur: f64) -> MediaInfo {
         MediaInfo {
+            audio_tracks:vec![], audio_index:None, picture_override:None,
             file: format!("{w}x{h}@{fps}_{audio}.mp4"),
             duration: dur,
             container: "mp4".into(),

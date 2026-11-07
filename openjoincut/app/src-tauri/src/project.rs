@@ -7,6 +7,8 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRef {
+    #[serde(default)]
+    pub source: openjoincut_engine::probe::SourceOptions,
     pub path: String,
     #[serde(default)]
     pub relative_path: Option<String>,
@@ -26,6 +28,8 @@ pub struct Output {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ExportSettings {
+    #[serde(default)]
+    pub exact_fast:bool,
     pub mode: String, pub format: String, pub codec: String, pub hw: String,
     pub width: Option<u32>, pub height: Option<u32>, pub fps: Option<f64>,
     pub quality: Option<u32>, pub bitrate_kbps: Option<u32>, pub audio_bitrate_kbps: Option<u32>,
@@ -50,13 +54,14 @@ fn local_absolute(path: &str) -> bool {
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
         if !one_of(&self.format, &["OpenJoinCut Project", "OpenBandicut Project"]) { return Err("不是 OpenJoinCut 工程文件".into()); }
-        if !matches!(self.version,1|2) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
+        if !matches!(self.version,1|2|3) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
         self.picture.validate()?;
         if !one_of(&self.mode, &["join","cut","split"]) || self.files.len() > 1000 || (self.mode != "join" && self.files.len() > 1) {
             return Err("工程模式或素材数量无效".into());
         }
         if self.selected.is_some_and(|i| i >= self.files.len()) { return Err("工程选中素材序号无效".into()); }
         for f in &self.files {
+            f.source.validate()?;
             if !local_absolute(&f.path) || f.path.len() > 8192 || f.path.contains('\0') { return Err("工程素材路径无效".into()); }
             if f.relative_path.as_ref().is_some_and(|p| p.len() > 8192 || p.contains('\0') || local_absolute(p)) { return Err("工程相对路径无效".into()); }
         }
@@ -88,7 +93,7 @@ pub fn read(path: &Path) -> Result<Project, String> {
     // Check the version before decoding fields, so a newer schema has a useful error.
     let header: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("工程文件损坏或 JSON 格式错误：{e}"))?;
     if !header.get("format").and_then(|v| v.as_str()).is_some_and(|s| one_of(s, &["OpenJoinCut Project", "OpenBandicut Project"])) { return Err("不是 OpenJoinCut 工程文件".into()); }
-    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
+    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2|3)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
     let project: Project = serde_json::from_value(header).map_err(|e| format!("工程数据不完整或字段无效：{e}"))?;
     project.validate()?;
     Ok(project)
@@ -208,6 +213,16 @@ mod tests {
         }
     }
     impl Drop for Fixture {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn source_audio_and_picture_roundtrip_and_invalid_choice_rejected() {
+        let f=Fixture::new();let p=f.0.join("audio.obcut");let mut doc=f.project();doc.version=3;
+        doc.files[0].source.audio_stream=Some(3);
+        doc.files[0].source.picture=Some(openjoincut_engine::picture::Picture{rotation:90,..Default::default()});
+        let saved=write(&p,doc.clone()).unwrap();assert_eq!(read(&p).unwrap(),saved);
+        doc.files[0].source.audio_stream=Some(-1);write(&p,doc.clone()).unwrap();assert_eq!(read(&p).unwrap().files[0].source.audio_stream,Some(-1));
+        let before=fs::read(&p).unwrap();doc.files[0].source.audio_stream=Some(-3);assert!(write(&p,doc).is_err());assert_eq!(fs::read(p).unwrap(),before);
+        let legacy=f.project();assert_eq!(legacy.files[0].source,Default::default());
+    }
     #[test]
     fn legacy_brand_projects_remain_readable() {
         let f=Fixture::new();let p=f.0.join("legacy.obcut");

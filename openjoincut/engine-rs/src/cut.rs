@@ -200,7 +200,7 @@ pub fn build_encode_cut(
     opts: &EncodeOptions,
 ) -> Vec<String> {
     let has_audio = info.audio.is_some();
-    let picture=opts.picture.filters();
+    let picture=info.picture_override.as_ref().unwrap_or(&opts.picture).filters();
     let picture=if picture.is_empty(){String::new()}else{format!(",{}",picture.join(","))};
     let mut parts: Vec<String> = Vec::new();
     for (i, s) in segments.iter().enumerate() {
@@ -210,8 +210,8 @@ pub fn build_encode_cut(
         ));
         if has_audio {
             parts.push(format!(
-                "[0:a]atrim=start={:.6}:end={:.6},asetpts=N/SR/TB[a{i}]",
-                s.start, s.end
+                "[0:{audio}]atrim=start={:.6}:end={:.6},asetpts=N/SR/TB[a{i}]",
+                s.start, s.end, audio=info.audio_spec()
             ));
         }
     }
@@ -369,7 +369,7 @@ pub fn cut_segments(
     let total: f64 = segs.iter().map(Segment::duration).sum();
 
     opts.encode.picture.validate().map_err(MergeError::Io)?;
-    if opts.mode_copy && opts.encode.picture.active(){return Err(MergeError::Io("高速模式不可用：旋转或翻转画面需要重新编码".into()));}
+    if opts.mode_copy && info.picture_override.as_ref().unwrap_or(&opts.encode.picture).active(){return Err(MergeError::Io("高速模式不可用：旋转或翻转画面需要重新编码".into()));}
     if !opts.mode_copy {
         let args = build_encode_cut(info, &segs, output, &opts.encode);
         run(ffmpeg, &args, "cut(encode)", total, opts.cancel.as_ref(), &mut on_progress)?;
@@ -409,7 +409,9 @@ pub fn cut_segments(
         for (i, seg) in effective.iter().enumerate() {
             let seg_path = work.join(format!("seg_{i:04}.ts"));
             let seg_str = seg_path.to_string_lossy().into_owned();
-            let args = build_copy_segment(&info.file, *seg, &seg_str);
+            let mut args = build_copy_segment(&info.file, *seg, &seg_str);
+            let audio_map=args.iter().position(|s|s=="0:a:0?").unwrap();
+            if info.audio.is_some(){args[audio_map]=format!("0:{}",info.audio_spec());}else{args.drain(audio_map-1..=audio_map);}
             run(
                 ffmpeg,
                 &args,
@@ -534,6 +536,7 @@ mod tests {
     fn media(with_audio: bool) -> MediaInfo {
         use crate::probe::{AudioInfo, VideoInfo};
         MediaInfo {
+            audio_tracks:vec![], audio_index:None, picture_override:None,
             file: "in.mp4".into(),
             duration: 10.0,
             container: "mp4".into(),
@@ -573,7 +576,7 @@ mod tests {
         let args = build_encode_cut(&media(true), &segs, "out.mp4", &EncodeOptions::default());
         let fc = &args[args.iter().position(|a| a == "-filter_complex").unwrap() + 1];
         assert!(fc.contains("[0:v]trim=start=1.000000:end=2.000000,setpts=PTS-STARTPTS[v0]"), "{fc}");
-        assert!(fc.contains("[0:a]atrim=start=1.000000:end=2.000000,asetpts=N/SR/TB[a0]"), "{fc}");
+        assert!(fc.contains("[0:a:0]atrim=start=1.000000:end=2.000000,asetpts=N/SR/TB[a0]"), "{fc}");
         assert!(fc.contains("[0:v]trim=start=5.000000:end=6.500000,setpts=PTS-STARTPTS[v1]"), "{fc}");
         assert!(fc.contains("concat=n=2:v=1:a=1[vout][aout]"), "{fc}");
     }

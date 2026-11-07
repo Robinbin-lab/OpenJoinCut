@@ -6,6 +6,7 @@
 
 use serde_json::Value;
 use std::path::Path;
+use serde::{Deserialize, Serialize};
 
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +47,7 @@ impl VideoInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudioInfo {
     pub codec: String,
     pub profile: String,
@@ -57,13 +58,65 @@ pub struct AudioInfo {
     pub extradata_size: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AudioTrack {
+    pub index: u32,
+    pub title: String,
+    pub language: String,
+    pub info: AudioInfo,
+}
+
+/// None follows the first source audio stream; -1 explicitly omits audio.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceOptions {
+    pub audio_stream: Option<i32>,
+    pub picture: Option<crate::picture::Picture>,
+}
+impl SourceOptions {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.audio_stream.is_some_and(|i| !(-1..=65535).contains(&i)) {
+            return Err("输出音轨序号无效".into());
+        }
+        if let Some(p) = &self.picture { p.validate()?; }
+        Ok(())
+    }
+    pub fn apply(&self, info: &mut MediaInfo) -> Result<(), String> {
+        self.validate()?;
+        if let Some(index) = self.audio_stream {
+            if index == -1 { info.audio = None; info.audio_index = None; }
+            else {
+                let track = info.audio_tracks.iter().find(|t| t.index == index as u32)
+                    .ok_or_else(|| format!("所选输出音轨 #{index} 已不存在，请重新选择音轨"))?;
+                info.audio = Some(track.info.clone()); info.audio_index = Some(track.index);
+            }
+        }
+        info.picture_override = self.picture.clone();
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaInfo {
+    pub audio_tracks: Vec<AudioTrack>,
+    pub audio_index: Option<u32>,
+    pub picture_override: Option<crate::picture::Picture>,
     pub file: String,
     pub duration: f64,
     pub container: String,
     pub video: VideoInfo,
     pub audio: Option<AudioInfo>,
+}
+impl MediaInfo {
+    pub fn audio_spec(&self) -> String {
+        self.audio_index.map(|i| i.to_string()).unwrap_or_else(|| "a:0".into())
+    }
+    pub fn audio_native_index(&self) -> i32 {
+        if self.audio.is_none() { -1 } else { self.audio_index.map(|i| i as i32).unwrap_or(-2) }
+    }
+    pub fn map_audio(&self, args: &mut Vec<String>, input: usize) {
+        if self.audio.is_some() { args.extend(["-map".into(), format!("{input}:{}",self.audio_spec())]); }
+    }
 }
 
 #[derive(Debug)]
@@ -235,6 +288,10 @@ pub fn parse_probe_json(json: &str, file: &str) -> Result<MediaInfo, ProbeError>
         .find(|s| kind(s) == "video")
         .ok_or_else(|| ProbeError::NoVideoStream(file.to_string()))?;
     let audio = streams.iter().find(|s| kind(s) == "audio");
+    let audio_tracks:Vec<AudioTrack> = streams.iter().enumerate().filter(|(_,s)|kind(s)=="audio")
+        .map(|(i,s)|AudioTrack {index:ju32(s,"index").unwrap_or(i as u32),
+            title:s["tags"]["title"].as_str().unwrap_or("").into(),
+            language:s["tags"]["language"].as_str().unwrap_or("").into(),info:build_audio(s)}).collect();
 
     let format = root.get("format");
     let duration = format
@@ -247,6 +304,7 @@ pub fn parse_probe_json(json: &str, file: &str) -> Result<MediaInfo, ProbeError>
         .unwrap_or(0.0);
 
     Ok(MediaInfo {
+        audio_index: audio_tracks.first().map(|t|t.index), audio_tracks, picture_override:None,
         file: file.to_string(),
         duration,
         container: format
@@ -266,7 +324,7 @@ pub fn probe(ffprobe: &str, file: &str) -> Result<MediaInfo, ProbeError> {
             "-show_format",
             "-show_streams",
             "-show_entries",
-            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,duration,nb_frames:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name",
+            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,duration,nb_frames:stream_tags=rotate,language,title:stream_side_data=rotation:format=duration,format_name",
             file,
         ])
         .output()

@@ -23,6 +23,9 @@ ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -f lavfi -i 'sine=f=660:r=
   -map 0:v:0 -map 0:v:0 -map 0:a:0 -map 1:a:0 -c:v copy -c:a aac \
   -metadata:s:a:0 language=eng -metadata:s:a:1 language=jpn "$QA/多轨道.mp4"
 ffmpeg -hide_banner -v error -y -display_rotation -90 -i "$QA/素材 A.mp4" -c copy "$QA/phone-rotation.mp4"
+ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=320x180:r=30:d=8' \
+  -f lavfi -i 'sine=f=880:r=48000:d=8' -c:v libx264 -profile:v baseline -bf 0 -g 30 -keyint_min 30 -sc_threshold 0 \
+  -pix_fmt yuv420p -c:a aac -ac 2 "$QA/smart-cut-baseline.mp4"
 # Remove only the previous report, never user media.
 rm -f "$QA/report.json"
 # Recovery fixtures are isolated from the real user's preferences and projects.

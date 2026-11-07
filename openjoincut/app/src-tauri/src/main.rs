@@ -115,6 +115,7 @@ struct FileDto {
     duration: f64,
     video: VideoDto,
     audio: Option<AudioDto>,
+    audio_tracks: Vec<probe::AudioTrack>,
     action: Option<String>,
 }
 
@@ -164,6 +165,8 @@ struct TargetReq {
 
 #[derive(Deserialize)]
 struct MergeRequest {
+    #[serde(default)]
+    sources: Vec<probe::SourceOptions>,
     #[serde(default)]
     picture: openjoincut_engine::picture::Picture,
     #[serde(default)]
@@ -216,6 +219,7 @@ fn to_file_dto(m: &openjoincut_engine::MediaInfo) -> FileDto {
         .unwrap_or_else(|| m.file.clone());
     FileDto {
         path: m.file.clone(),
+        audio_tracks: m.audio_tracks.clone(),
         name,
         duration: m.duration,
         video: VideoDto {
@@ -321,6 +325,7 @@ async fn probe_files(paths: Vec<String>) -> Result<Vec<FileDto>, String> {
 async fn plan_preview(
     state: State<'_, AppState>,
     paths: Vec<String>,
+    sources: Option<Vec<probe::SourceOptions>>,
     mode: String,
     target: Option<TargetReq>,
     operation: Option<String>,
@@ -337,8 +342,12 @@ async fn plan_preview(
     let ffprobe = probe::ffprobe_from_ffmpeg(&ffmpeg);
 
     let mut inputs = Vec::with_capacity(paths.len());
-    for p in &paths {
-        inputs.push(probe::probe(&ffprobe, p).map_err(|e| e.to_string())?);
+    let sources = sources.unwrap_or_default();
+    if !sources.is_empty() && sources.len()!=paths.len() { return Err("素材设置数量不匹配".into()); }
+    for (index,p) in paths.iter().enumerate() {
+        let mut info=probe::probe(&ffprobe,p).map_err(|e| e.to_string())?;
+        if let Some(source)=sources.get(index) { source.apply(&mut info)?; }
+        inputs.push(info);
     }
 
     let hardware = hardware_cached(&state, &ffmpeg, hw.as_deref());
@@ -347,7 +356,7 @@ async fn plan_preview(
     let picture = picture.unwrap_or_default(); picture.validate()?;
     let timeline = matches!(operation.as_deref(), Some("cut" | "split"));
     let tone_map = tone_map.unwrap_or(false) && !timeline;
-    let fast_reason = if picture.active() { Some("旋转或翻转画面需要重新编码".into()) } else if timeline { plan::fast_timeline_reason(&inputs, ov.as_ref(), speed, ext) }
+    let fast_reason = if inputs.iter().any(|i|i.picture_override.as_ref().unwrap_or(&picture).active()) { Some("旋转或翻转画面需要重新编码".into()) } else if timeline { plan::fast_timeline_reason(&inputs, ov.as_ref(), speed, ext) }
         else { plan::fast_mode_reason(&inputs, ov.as_ref(), speed, tone_map, ext) };
     // 截取/分割的智能模式保留帧精确边界，实际使用编码模式。
     let smart_mode = if timeline { plan::Mode::Encode } else { plan::Mode::Auto };
@@ -359,7 +368,7 @@ async fn plan_preview(
         openjoincut_engine::picture::export_plan(&inputs, mode, &hardware, ov.as_ref(), speed, tone_map, ext, &picture)?
     };
     let copying = p.strategy == plan::Strategy::CopyConcat;
-    let audio = if copying {
+    let audio = if inputs.iter().all(|i|i.audio.is_none()) { "无音频".into() } else if copying {
         inputs[0].audio.as_ref().map(|a| format!("{} · {}Ch · {} KHz · 原样拷贝", a.codec, a.channels, a.sample_rate / 1000))
             .unwrap_or_else(|| "无音频".into())
     } else { "AAC · 2Ch · 48 KHz（需要时补静音）".into() };
@@ -405,6 +414,7 @@ async fn start_merge(
     let hardware = hardware_cached(&state, &ffmpeg, req.hw.as_deref());
 
     let opts = MergeOptions {
+        sources: req.sources,
         repair_bframes: req.repair_bframes,
         mode: parse_mode(&req.mode),
         encode: EncodeOptions {
@@ -907,6 +917,10 @@ struct TimelineItemReq {
 #[derive(Deserialize)]
 struct TimelineRequest {
     #[serde(default)]
+    exact_fast:bool,
+    #[serde(default)]
+    source: probe::SourceOptions,
+    #[serde(default)]
     picture: openjoincut_engine::picture::Picture,
     mode: Option<String>,
     items: Vec<TimelineItemReq>,
@@ -926,6 +940,7 @@ struct TimelineRequest {
 
 #[derive(Serialize)]
 struct TimelineSummaryDto {
+    exact_cut:Option<openjoincut_engine::exact_cut::Report>,
     output: String,
     output_bytes: u64,
     item_count: usize,
@@ -967,12 +982,13 @@ async fn render_timeline(
         if infos.contains_key(&it.file) {
             continue;
         }
-        let info = probe::probe(&ffprobe, &it.file).map_err(|e| e.to_string())?;
+        let mut info = probe::probe(&ffprobe, &it.file).map_err(|e| e.to_string())?;
+        req.source.apply(&mut info)?;
         infos.insert(it.file.clone(), info);
     }
 
     req.picture.validate()?;
-    if req.mode.as_deref() == Some("copy") && req.picture.active() { return Err("高速模式不可用：旋转或翻转画面需要重新编码".into()); }
+    if req.mode.as_deref() == Some("copy") && infos.values().any(|i|i.picture_override.as_ref().unwrap_or(&req.picture).active()) { return Err("高速模式不可用：旋转或翻转画面需要重新编码".into()); }
     if req.mode.as_deref() == Some("copy") {
         let inputs: Vec<_> = infos.values().cloned().collect();
         let ext = std::path::Path::new(&req.output).extension().and_then(|e| e.to_str()).unwrap_or("mp4");
@@ -988,6 +1004,7 @@ async fn render_timeline(
         .collect();
 
     let opts = TimelineOptions {
+        exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
             picture: req.picture.clone(),
@@ -1029,6 +1046,7 @@ async fn render_timeline(
             let duration = r.items.iter().map(|i| i.duration()).sum();
             let _ = app.emit("merge-done", &r.output);
             Ok(TimelineSummaryDto {
+                exact_cut:r.exact_cut,
                 output: r.output,
                 output_bytes,
                 item_count: r.items.len(),
@@ -1044,6 +1062,7 @@ async fn render_timeline(
             })
         }
         Err(openjoincut_engine::MergeError::Cancelled) => Ok(TimelineSummaryDto {
+            exact_cut:None,
             output: String::new(),
             output_bytes: 0,
             item_count: 0,
@@ -1146,6 +1165,7 @@ fn main() {
             preferences::existing_outputs,
             player_controls::preview_tracks,
             player_controls::preview_select_track,
+            player_controls::preview_audio_stream,
             player_controls::preview_picture,
             player_controls::preview_stop,
             player_controls::preview_options,

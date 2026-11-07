@@ -70,6 +70,7 @@ impl ItemAction {
 
 #[derive(Debug, Clone, Default)]
 pub struct TimelineOptions {
+    pub exact_fast: bool,
     pub target: Option<TargetOverride>,
     pub encode: EncodeOptions,
     pub hw_family: Option<String>,
@@ -82,6 +83,7 @@ pub struct TimelineOptions {
 
 #[derive(Debug, Clone)]
 pub struct TimelineResult {
+    pub exact_cut: Option<crate::exact_cut::Report>,
     pub output: String,
     pub elapsed_ms: u128,
     pub items: Vec<TimelineItem>,
@@ -205,7 +207,8 @@ pub fn build_item_segment(
     match action {
         ItemAction::Copy => {
             args.extend(["-fflags".into(), "+genpts".into(), "-i".into(), info.file.clone()]);
-            args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into()]);
+            args.extend(["-map".into(), "0:v:0".into()]);
+            info.map_audio(&mut args, 0);
             args.extend(["-c".into(), "copy".into()]);
         }
         ItemAction::TrimCopy => {
@@ -214,7 +217,8 @@ pub fn build_item_segment(
             args.extend(["-ss".into(), format!("{:.6}", item.start)]);
             args.extend(["-to".into(), format!("{:.6}", item.end)]);
             args.extend(["-i".into(), info.file.clone()]);
-            args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into()]);
+            args.extend(["-map".into(), "0:v:0".into()]);
+            info.map_audio(&mut args, 0);
             args.extend(["-c".into(), "copy".into()]);
         }
         ItemAction::Transcode => {
@@ -227,8 +231,8 @@ pub fn build_item_segment(
 
             if info.audio.is_some() {
                 args.extend(["-filter_complex".into(), format!(
-                    "[0:v]{chain}[v];[0:a]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{at},asetpts=N/SR/TB[a]",
-                    at = crate::command::atempo_suffix(&opts.encode)
+                    "[0:v]{chain}[v];[0:{audio}]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{at},asetpts=N/SR/TB[a]",
+                    at = crate::command::atempo_suffix(&opts.encode), audio=info.audio_spec()
                 )]);
                 args.extend(["-map".into(), "[v]".into(), "-map".into(), "[a]".into()]);
             } else {
@@ -296,7 +300,7 @@ pub fn build_concat(out: &str, list_file: &str) -> Vec<String> {
 
 /* --------------------------- 执行 --------------------------- */
 
-fn run(
+pub(crate) fn run(
     ffmpeg: &str,
     args: &[String],
     stage: &str,
@@ -385,11 +389,28 @@ pub fn render_timeline(
     opts: &TimelineOptions,
     mut on_progress: impl FnMut(f64),
 ) -> Result<TimelineResult, MergeError> {
+    render_timeline_impl(ffmpeg,items,infos,output,opts,&mut on_progress)
+}
+fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo>,output:&str,opts:&TimelineOptions,mut on_progress:&mut dyn FnMut(f64))->Result<TimelineResult,MergeError>{
     crate::output::protect_inputs(output, items.iter().map(|item| item.file.as_str()))?;
+    for item in items {
+        if !item.start.is_finite()||!item.end.is_finite()||item.start<0.||item.end<=item.start||infos.get(&item.file).is_none_or(|i|item.end>i.duration+0.05) {return Err(MergeError::Io("截取区间无效".into()));}
+    }
     if items.is_empty() {
         return Err(MergeError::NoInputs);
     }
     let started = std::time::Instant::now();
+    if opts.exact_fast {
+        let report=crate::exact_cut::attempt(ffmpeg,items,infos,output,opts,&mut on_progress)?;
+        if report.fallback_reason.is_none(){return Ok(TimelineResult {exact_cut:Some(report),output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions:vec![ItemAction::TrimCopy;items.len()],snapped:vec![]});}
+        let mut fallback=opts.clone();fallback.exact_fast=false;fallback.force_encode=true;
+        let parent=std::path::Path::new(output).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let work=crate::workdir::create(Some(parent),"ojc_exact_fallback")?;
+        let staged=work.join(std::path::Path::new(output).file_name().unwrap());
+        let result=render_timeline_impl(ffmpeg,items,infos,&staged.to_string_lossy(),&fallback,&mut |p|on_progress(0.8+0.2*p));
+        let result=result.and_then(|mut r|{std::fs::rename(&staged,output).map_err(|e|MergeError::Io(e.to_string()))?;r.output=output.into();r.elapsed_ms=started.elapsed().as_millis();r.exact_cut=Some(report);Ok(r)});
+        let _=std::fs::remove_dir_all(work);return result;
+    }
 
     // 基准规格：取出现次数最多的源（可用 override 覆盖）
     let distinct: Vec<MediaInfo> = {
@@ -406,7 +427,12 @@ pub fn render_timeline(
     let hw = crate::hw::Hardware::forced(opts.hw_family.as_deref().unwrap_or("cpu"));
     opts.encode.picture.validate().map_err(MergeError::Io)?;
     let mut target = pick_target(&distinct, &hw);
-    if opts.encode.picture.rotation % 180 == 90 { std::mem::swap(&mut target.video.width,&mut target.video.height); }
+    for info in &distinct {if let Some(p)=&info.picture_override {p.validate().map_err(MergeError::Io)?;}}
+    let first_picture=distinct[0].picture_override.as_ref().unwrap_or(&opts.encode.picture);
+    if distinct.iter().any(|i|i.picture_override.as_ref().unwrap_or(&opts.encode.picture).active()) {
+        let (w,h)=distinct[0].video.display_dimensions();
+        (target.video.width,target.video.height)=first_picture.dimensions(w,h);
+    }
     if let Some(o) = &opts.target {
         if let Some(w) = o.width {
             target.video.width = w;
@@ -445,7 +471,7 @@ pub fn render_timeline(
     base.video.pix_fmt = target.video.pix_fmt.clone();
 
     // 变速必须重编码（码流拷贝改不了时长）
-    let force_encode = opts.force_encode || opts.encode.picture.active()
+    let force_encode = opts.force_encode || infos.values().any(|i|i.picture_override.as_ref().unwrap_or(&opts.encode.picture).active())
         || crate::command::normalize_speed(opts.encode.speed) != 1.0;
     let actions = plan_items_ex(items, infos, &base, force_encode);
     let total: f64 = items.iter().map(TimelineItem::duration).sum::<f64>()
@@ -465,7 +491,7 @@ pub fn render_timeline(
         let args = crate::command::build_encode_timeline(&plan, output, &opts.encode, &ranges);
         run(ffmpeg, &args, "encode timeline", total, opts.cancel.as_ref(), &mut on_progress)?;
         on_progress(1.0);
-        return Ok(TimelineResult {output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions,snapped:vec![]});
+        return Ok(TimelineResult {exact_cut:None,output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions,snapped:vec![]});
     }
     let work = crate::workdir::create(None, "ob_timeline")?;
     let mut snapped = Vec::new();
@@ -524,6 +550,7 @@ pub fn render_timeline(
     on_progress(1.0);
 
     Ok(TimelineResult {
+        exact_cut:None,
         output: output.to_string(),
         elapsed_ms: started.elapsed().as_millis(),
         items: items.to_vec(),
@@ -554,6 +581,7 @@ mod tests {
 
     fn media(name: &str, w: u32, h: u32, fps: f64, dur: f64) -> MediaInfo {
         MediaInfo {
+            audio_tracks:vec![], audio_index:None, picture_override:None,
             file: name.into(),
             duration: dur,
             container: "mp4".into(),

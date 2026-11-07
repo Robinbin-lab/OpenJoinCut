@@ -1,3 +1,24 @@
+# OpenJoinCut 0.2.0 Beta 4
+
+- 音轨选择实际用于预览和所有导出路径，包括 B 帧修复；每个素材可选一条音轨或不导出音频。工程 v3 保存选择，兼容读取 v1/v2。
+- 修复混合拼接中首段静音导致后续声音丢失的问题；全部静音时不生成音频流。
+- 支持逐素材旋转、翻转，同一源文件重复添加后独立设置，支持撤销与工程恢复。
+- 时间轴增加选区拖柄、逐帧键盘微调和 1–32 倍缩放。
+- 可选精确高速截取：已验证范围为 H.264 Baseline、固定帧率、无 B 帧；只编码边界 GOP 和所选音轨，复制中间完整 GOP。超出范围或验证失败会明确提示并回退到完整编码。
+- 工程保存等待定位结束；构建脚本要求正常退出应用后再替换，避免强制结束未保存工程。
+
+- Audio selections now control preview and all export routes, including timestamp repair. Each material can choose one track or omit audio. Project v3 saves those choices and reads v1/v2 projects.
+- Fixed missing audio after a leading muted clip in hybrid joins. Fully muted exports contain no audio stream.
+- Per-material rotation/flips, duplicate-source choices, undo and recovery.
+- Timeline range handles, frame-step keyboard adjustment and 1–32× zoom.
+- Optional precise smart cutting for verified Baseline H.264/CFR/no-B-frame inputs. Boundary GOPs and selected audio are encoded; complete interior GOPs are copied. Unsupported or failed validation falls back to full encoding and is reported explicitly.
+- Project saving waits for pending seeks; build scripts require a normal app exit before replacing the bundle.
+
+**Installation:** Apple Silicon / macOS 27.0+. Ad-hoc signed, not notarized.
+See [installation](INSTALL.md).
+
+---
+
 # OpenJoinCut 0.2.0 Beta 3
 
 - 检测到支持修复的 B 帧异常后默认勾选修复；可手动取消，输出设置刷新、重开弹窗及工程保存恢复保留用户选择。正常或超出支持范围的素材不会自动启用修复。

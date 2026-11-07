@@ -19,7 +19,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self { version:1, confirm_overwrite:true, hardware_decode:true, deinterlace:false,
             warn_fast_unavailable:true, warn_keyframe_cut:true,
-            export:ExportSettings { mode:"auto".into(),format:"mp4".into(),codec:String::new(),hw:"auto".into(),
+            export:ExportSettings { exact_fast:false, mode:"auto".into(),format:"mp4".into(),codec:String::new(),hw:"auto".into(),
                 width:None,height:None,fps:None,quality:None,bitrate_kbps:None,audio_bitrate_kbps:Some(192),
                 threads:None,speed:1.,tone_map:false,gpu_decode:false,repair_bframes:false,after_beep:true,after_open:true,
                 output:Output{name:String::new(),folder:String::new(),custom_name:false,custom_folder:false,auto_stem:String::new()} }

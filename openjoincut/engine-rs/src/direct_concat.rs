@@ -46,7 +46,7 @@ pub(crate) fn command(ffmpeg: &str, inputs: &[MediaInfo], output: &str, work: &P
 #[cfg(target_os="macos")]
 pub(crate) fn native<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, repair_bframes: bool, cancel: Option<&CancelToken>, progress: &mut F) -> Result<Option<serde_json::Value>,MergeError> {
     use std::ffi::{CString,CStr,c_char,c_int,c_void};
-    unsafe extern "C" { fn ob_direct_concat(count:c_int,paths:*const *const c_char,destination:*const c_char,sar_num:c_int,sar_den:c_int,repair_bframes:c_int,control:extern "C" fn(*mut c_void,f64)->c_int,opaque:*mut c_void,error:*mut c_char,error_size:usize,report:*mut c_char,report_size:usize)->c_int; }
+    unsafe extern "C" { fn ob_direct_concat(count:c_int,paths:*const *const c_char,audio_indices:*const c_int,destination:*const c_char,sar_num:c_int,sar_den:c_int,repair_bframes:c_int,control:extern "C" fn(*mut c_void,f64)->c_int,opaque:*mut c_void,error:*mut c_char,error_size:usize,report:*mut c_char,report_size:usize)->c_int; }
     struct Context<'a,F> { progress:&'a mut F,cancel:Option<&'a CancelToken>,panicked:bool }
     extern "C" fn control<F:FnMut(f64)>(opaque:*mut c_void,p:f64)->c_int {
         let c=unsafe{&mut *(opaque as *mut Context<'_,F>)};
@@ -65,7 +65,8 @@ pub(crate) fn native<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, repair_b
     let sar:Vec<i32>=inputs[0].video.sar.split(':').filter_map(|s|s.parse().ok()).collect();
     let (sn,sd)=if sar.len()==2&&sar[0]>0&&sar[1]>0{(sar[0],sar[1])}else{(1,1)};
     let mut ctx=Context{progress,cancel,panicked:false};let mut error=[0i8;1024];let mut report=[0i8;2048];
-    let ret=unsafe{ob_direct_concat(inputs.len() as c_int,pointers.as_ptr(),destination.as_ptr(),sn,sd,repair_bframes as c_int,control::<F>,&mut ctx as *mut _ as *mut c_void,error.as_mut_ptr(),error.len(),report.as_mut_ptr(),report.len())};
+    let audio_indices:Vec<i32>=inputs.iter().map(MediaInfo::audio_native_index).collect();
+    let ret=unsafe{ob_direct_concat(inputs.len() as c_int,pointers.as_ptr(),audio_indices.as_ptr(),destination.as_ptr(),sn,sd,repair_bframes as c_int,control::<F>,&mut ctx as *mut _ as *mut c_void,error.as_mut_ptr(),error.len(),report.as_mut_ptr(),report.len())};
     let result=match ret {
         0 => { let stats=serde_json::from_str(unsafe{CStr::from_ptr(report.as_ptr())}.to_str().map_err(io)?).map_err(io); stats.and_then(|s| { fs::rename(&staged,output).map_err(io)?; Ok(Some(s)) }) },
         2 => Ok(None),

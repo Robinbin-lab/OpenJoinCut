@@ -110,7 +110,7 @@ static void close_input(Input *i) {
     avformat_close_input(&i->f);
     file_close(&i->io, &i->file);
 }
-static int open_input(Input *i, const char *path, Interrupt *interrupt) {
+static int open_input(Input *i, const char *path, int audio_index, Interrupt *interrupt) {
     i->f = avformat_alloc_context();
     if (!i->f)
         return AVERROR(ENOMEM);
@@ -126,8 +126,16 @@ static int open_input(Input *i, const char *path, Interrupt *interrupt) {
     r = avformat_find_stream_info(i->f, NULL);
     if (r < 0)
         return r;
-    i->v = av_find_best_stream(i->f, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-    i->a = av_find_best_stream(i->f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    i->v = i->a = -1;
+    for (unsigned s = 0; s < i->f->nb_streams; s++) {
+        if (i->v < 0 && i->f->streams[s]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) i->v = s;
+        if (audio_index == -2 && i->a < 0 && i->f->streams[s]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) i->a = s;
+    }
+    if (audio_index >= 0) {
+        if ((unsigned)audio_index >= i->f->nb_streams || i->f->streams[audio_index]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+            return AVERROR_STREAM_NOT_FOUND;
+        i->a = audio_index;
+    }
     return i->v < 0 ? i->v : 0;
 }
 static int same_rational(AVRational a, AVRational b) { return av_cmp_q(a, b) == 0; }
@@ -250,11 +258,11 @@ static int inspection_control(void *opaque, double progress) {
     (void)progress;
     return 0;
 }
-int ob_inspect_bframes(const char *path, char *report, size_t report_size, char *error, size_t error_size) {
+int ob_inspect_bframes(const char *path, int audio_index, char *report, size_t report_size, char *error, size_t error_size) {
     Input input = {0};
     Interrupt intr = {inspection_control, NULL};
     TimingCheck check;
-    int ret = open_input(&input, path, &intr);
+    int ret = open_input(&input, path, audio_index, &intr);
     if (ret >= 0)
         ret = inspect_timing(&input, &check);
     if (ret >= 0)
@@ -269,7 +277,7 @@ int ob_inspect_bframes(const char *path, char *report, size_t report_size, char 
     return ret < 0 ? 1 : 0;
 }
 
-int ob_direct_concat(int count, const char **paths, const char *destination, int sar_num, int sar_den,
+int ob_direct_concat(int count, const char **paths, const int *audio_indices, const char *destination, int sar_num, int sar_den,
                      int repair_bframes, Control control, void *opaque, char *error, size_t error_size,
                      char *report, size_t report_size) {
     int ret = 0, header = 0, repaired = 0, detected = 0;
@@ -291,7 +299,7 @@ int ob_direct_concat(int count, const char **paths, const char *destination, int
     }
     for (int j = 0; j < count; j++) {
         Input *i = &inputs[j];
-        if ((ret = open_input(i, paths[j], &intr)) < 0)
+        if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         i->fps = v->avg_frame_rate;
@@ -486,7 +494,7 @@ int ob_direct_concat(int count, const char **paths, const char *destination, int
     for (int j = 0; j < count; j++) {
         Input *i = &inputs[j];
         close_input(i);
-        if ((ret = open_input(i, paths[j], &intr)) < 0)
+        if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         int64_t n = 0, an = 0, gop = 0, previous_dts = AV_NOPTS_VALUE;

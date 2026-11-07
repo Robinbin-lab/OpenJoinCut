@@ -742,24 +742,68 @@
         return {pendingUnchanged:true,cancel:true,escape:true,confirm:true,undo:true,sourceFilesPreserved:true};
       } finally {await applyProjectDocument(original,media,path);}
     });
+    await test("p4-range-handles-zoom-and-smart-cut",async()=>{
+      const original=projectSnapshot(),media=files.slice(),path=projectPath;
+      try {
+        await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("cut");
+        await addPaths([`${config.root}/smart-cut-baseline.mp4`]);await until(()=>!planPending);
+        setRangeBoundary("rangeIn",0.3);setRangeBoundary("rangeOut",6.7);
+        check(Math.abs(markIn-0.3)<0.00001&&Math.abs(markOut-6.7)<0.00001,"range handles failed");
+        zoomRange(4);check(rangeZoom===4&&Math.abs(timelineParts[0].duration-2)<0.00001,"zoom mapping wrong");
+        const r=$("seek").getBoundingClientRect();check(Math.abs(seekTimeAt(r.left+r.width/2)-(rangeViewStart+1))<0.00001,"zoom seek mapping wrong");
+        $("rangeShowAll").click();check(rangeZoom===1,"show all failed");
+        await $("btnAddSeg").onclick();check(segments.length===1,"range commit failed");
+        $("exactFast").checked=true;
+        const saved=`${config.root}/smart-cut.obcut`;await saveProjectCore(saved);await openProjectCore(saved);check($("exactFast").checked,"exact fast lost on restore");
+        const result=await exportUI("smart-cut-ui","auto");
+        check(result.mode.includes("复制 150 帧")&&result.mode.includes("42 帧"),`wrong actual method: ${result.mode}`);
+        check($("jobVideo").textContent.includes("libx264")&&!$("jobVideo").textContent.includes("videotoolbox"),"smart cut displayed the wrong boundary encoder");
+        return result;
+      } finally {await applyProjectDocument(original,media,path);}
+    });
+    await test("p4-source-audio-project-undo-and-duplicate-paths",async()=>{
+      const original=projectSnapshot(),media=files.slice(),path=projectPath;
+      try{
+        await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");
+        await addPaths([`${config.root}/多轨道.mp4`]);await until(()=>!planPending);
+        await addPaths([`${config.root}/多轨道.mp4`]);await until(()=>!planPending);
+        check(files.length===2,"separate imports must allow repeated join clips");
+        check(files[0].audio_tracks.length===2,"probe omitted audio tracks");
+        const first=files[0].audio_tracks[0].index,second=files[0].audio_tracks[1].index;
+        await selectSourceAudio(0,second);await selectSourceAudio(1,-1);
+        sel=0;await loadPreview(files[0].path,files[0].duration);
+        check((await call("preview_tracks")).find(t=>t.kind==="audio"&&t.selected)?.ff_index===second,"preview differs from export selection");
+        sel=1;await loadPreview(files[1].path,files[1].duration);
+        check(!(await call("preview_tracks")).some(t=>t.kind==="audio"&&t.selected),"duplicate path did not mute");
+        openAudioChoices();check($("sourceAudio0").value===String(second)&&$("sourceAudio1").value==="-1","audio controls mismatch");$("audioDone").click();
+        const saved=`${config.root}/audio-source.obcut`;await saveProjectCore(saved);
+        await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(saved);
+        check(sourceOptions(files[0]).audio_stream===second&&sourceOptions(files[1]).audio_stream===-1,"audio choices lost on restore");
+        await selectSourceAudio(0,first);await moveHistory(-1);check(sourceOptions(files[0]).audio_stream===second,"undo audio failed");
+        sel=0;await loadPreview(files[0].path,files[0].duration);openPicture();$("pictureRotation").value="180";await $("pictureApply").onclick();
+        check(effectivePicture(files[0]).rotation===180&&effectivePicture(files[1]).rotation===0,"picture leaked into another clip");
+        await saveProjectCore(saved);await openProjectCore(saved);check(effectivePicture(files[0]).rotation===180&&effectivePicture(files[1]).rotation===0,"per clip picture lost");
+        return {selection:true,preview:true,duplicates:true,muted:true,project:true,undo:true,perClipPicture:true};
+      } finally {await applyProjectDocument(original,media,path);}
+    });
     await test("p4-picture-preview-cancel-reset-and-project-versions",async()=>{
       openPicture();$("pictureRotation").value="90";$("pictureCancel").click();check(!pictureActive(),"picture cancel applied draft");
       openPicture();$("pictureRotation").value="90";$("pictureHorizontal").checked=true;await $("pictureApply").onclick();
-      check(!$("pictureDialog").open && picture.rotation===90&&picture.flip_horizontal,"picture apply failed");
+      check(!$("pictureDialog").open && effectivePicture().rotation===90&&effectivePicture().flip_horizontal,"picture apply failed");
       await until(async()=>{const p=await call("preview_options");return p.width===360&&p.height===640;});
       const state=await call("preview_options");check(state.vf.includes("transpose")&&state.vf.includes("hflip"),"preview filters missing");
       check($("mFast").disabled&&$("smartState").textContent.includes("编码"),"picture not reflected in plan");
       const path=`${config.root}/picture.obcut`;await saveProjectCore(path);
       await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(path);
-      check(picture.rotation===90&&picture.flip_horizontal&&!isProjectDirty(),"picture project roundtrip failed");
+      check(effectivePicture().rotation===90&&effectivePicture().flip_horizontal&&!isProjectDirty(),"picture project roundtrip failed");
       const legacy=projectSnapshot();legacy.version=1;delete legacy.picture;
       await call("save_project",{path:`${config.root}/legacy.obcut`,project:legacy});
       const old=await call("read_project",{path:`${config.root}/legacy.obcut`});check(old.project.picture.rotation===0,"old project does not default to original picture");
       await moveHistory(-1); // Saved/opened projects start with no old edit history.
-      check(picture.rotation===90,"open project inherited previous undo stack");
+      check(effectivePicture().rotation===90,"open project inherited previous undo stack");
       openPicture();$("pictureReset").click();await $("pictureApply").onclick();check(!pictureActive(),"picture reset failed");
-      await moveHistory(-1);check(picture.rotation===90,"picture undo failed");
-      return {preview:state,legacyVersion:1,currentVersion:2};
+      await moveHistory(-1);check(effectivePicture().rotation===90,"picture undo failed");
+      return {preview:state,legacyVersion:1,currentVersion:3};
     });
     await test("p4-picture-ui-encode-export",async()=>{
       const result=await exportUI("picture-ui","auto");

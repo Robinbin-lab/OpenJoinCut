@@ -3,12 +3,12 @@ use tauri::State;
 use crate::AppState;
 
 #[derive(Serialize)]
-pub(crate) struct Track {pub id:i64,pub kind:String,pub title:String,pub language:String,pub codec:String,pub selected:bool}
+pub(crate) struct Track {pub id:i64,pub ff_index:Option<i64>,pub kind:String,pub title:String,pub language:String,pub codec:String,pub selected:bool}
 pub(crate) fn tracks(p:&crate::mpv::Player) -> Vec<Track> {
     (0..p.get_i64("track-list/count").unwrap_or(0).clamp(0,1024)).filter_map(|i| {
         let base=format!("track-list/{i}");let kind=p.get_string(&format!("{base}/type"))?;
         if !matches!(kind.as_str(),"video"|"audio") {return None;}
-        Some(Track{id:p.get_i64(&format!("{base}/id"))?,kind,
+        Some(Track{id:p.get_i64(&format!("{base}/id"))?,ff_index:p.get_i64(&format!("{base}/ff-index")),kind,
             title:p.get_string(&format!("{base}/title")).unwrap_or_default(),language:p.get_string(&format!("{base}/lang")).unwrap_or_default(),
             codec:p.get_string(&format!("{base}/codec")).unwrap_or_default(),selected:p.get_flag(&format!("{base}/selected")).unwrap_or(false)})
     }).collect()
@@ -55,4 +55,16 @@ pub(crate) fn preview_picture(state:State<'_,AppState>,picture:openjoincut_engin
         .and_then(|_|p.cmd(&["vf","set",&vf]));
     if let Err(error)=result {let _=p.cmd(&["set","hwdec",&old_hw]);let _=p.cmd(&["set","video-rotate",&old_rotation]);let _=p.cmd(&["vf","set",&old_vf]);return Err(crate::preview_err(error));}
     Ok(())
+}
+
+/// Select by the container stream index used by FFmpeg and project documents.
+#[tauri::command]
+pub(crate) fn preview_audio_stream(state:State<'_,AppState>,index:i32) -> Result<(),String> {
+    let slot=state.preview.lock().map_err(|_|"预览锁失效")?;
+    let p=slot.as_ref().ok_or("请先打开视频")?;
+    let id=if index == -1 {"no".to_string()} else {
+        tracks(p).into_iter().find(|t|t.kind=="audio" && t.ff_index==Some(index as i64))
+            .ok_or("所选音轨不在当前预览中")?.id.to_string()
+    };
+    p.cmd(&["set","aid",&id]).map_err(crate::preview_err)
 }

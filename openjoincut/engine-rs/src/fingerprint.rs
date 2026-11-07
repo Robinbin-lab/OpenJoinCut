@@ -47,6 +47,7 @@ mod tests {
 
     fn mk(w: u32, h: u32, fps: f64, extra: i64) -> MediaInfo {
         MediaInfo {
+            audio_tracks:vec![], audio_index:None, picture_override:None,
             file: "x.mp4".into(),
             duration: 1.0,
             container: "mp4".into(),

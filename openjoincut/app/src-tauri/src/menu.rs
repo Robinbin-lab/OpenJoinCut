@@ -92,8 +92,8 @@ pub(crate) fn show_app_menu(window:tauri::Window,state:tauri::State<'_,crate::Ap
                 menu=menu.item(&CheckMenuItem::with_id(app,format!("ob.track.{kind}.{}",t.id),label,true,t.selected,None::<&str>)?);
             }}
             if count==0 {menu=menu.item(&item(&format!("ob.empty.{kind}"),"无可选轨道",false)?);}
-            menu=menu.separator().item(&item(&format!("ob.note.{kind}"),"仅影响预览，导出使用源文件首个轨道",false)?);
-            if kind=="audio" {menu=menu.separator().item(&item("ob.mute","静音 / 恢复声音",has_media)?);}
+            menu=menu.separator().item(&item(&format!("ob.note.{kind}"),if kind=="audio" {"选择用于预览和导出"}else{"仅影响预览，导出使用源文件首个视频轨道"},false)?);
+            if kind=="audio" {menu=menu.separator().item(&item("ob.mute","预览静音 / 恢复声音",has_media)?);}
             menu.build()
         };
         let edit=SubmenuBuilder::new(app,"编辑")
@@ -117,7 +117,7 @@ pub(crate) fn show_app_menu(window:tauri::Window,state:tauri::State<'_,crate::Ap
             .separator().item(&edit).item(&playback)
             .item(&item("ob.info","文件信息…",has_media)?)
             .item(&track_menu("video","视频轨道（预览）")?)
-            .item(&track_menu("audio","音频轨道（预览）")?)
+            .item(&track_menu("audio","音频轨道（预览和导出）")?)
             .separator().item(&output)
             .item(&item("ob.settings","设置…",true)?)
             .item(&item("ob.help","使用说明与快捷键…",true)?)

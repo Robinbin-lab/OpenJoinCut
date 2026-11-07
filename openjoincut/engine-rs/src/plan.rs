@@ -303,6 +303,12 @@ pub fn export_plan(
         || copy_stream_reason(inputs, ext).is_some() { Mode::Encode } else { mode };
     let mut p = plan_with(inputs, actual_mode, hardware, ov);
     if p.strategy == Strategy::EncodeConcat { p.actions.fill(FileAction::Transcode); }
+    // Every hybrid segment must expose the same audio layout. A leading muted
+    // segment cannot be copied as video-only when later segments contain audio.
+    if p.strategy == Strategy::Hybrid && inputs.iter().any(|i|i.audio.is_some())
+        && inputs.iter().any(|i| audio_key(i)!=audio_key(&inputs[0]) || i.audio.as_ref().is_some_and(|a|a.codec!="aac"||a.channels!=2||a.sample_rate!=48000)) {
+        for action in &mut p.actions {if *action==FileAction::Copy {*action=FileAction::Remux;}}
+    }
     Ok(p)
 }
 
@@ -422,6 +428,7 @@ mod tests {
 
     fn media(w: u32, h: u32, fps: f64, with_audio: bool) -> MediaInfo {
         MediaInfo {
+            audio_tracks:vec![], audio_index:None, picture_override:None,
             file: format!("{w}x{h}_{fps}_{with_audio}.mp4"),
             duration: 5.0,
             container: "mp4".into(),

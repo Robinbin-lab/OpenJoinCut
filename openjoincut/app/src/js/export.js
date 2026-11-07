@@ -1,9 +1,12 @@
 /* ================= 规划 ================= */
 let exportPlan = null, planGeneration = 0, planPending = false;
 let jobPhase = "settings", jobPercent = 0, jobTimer = null, jobCancelling = false;
-const strategyLabel = s => ({"copy-concat":"高速模式", "hybrid":"混合处理", "encode-concat":"编码模式"}[s] || "分析中");
+const strategyLabel = s => ({"smart-cut":"精确高速（验证后执行）", "copy-concat":"高速模式", "hybrid":"混合处理", "encode-concat":"编码模式"}[s] || "分析中");
+const videoDescription = (plan, encoder = plan.encoder) => `${encoder} · ${plan.width}×${plan.height} · ${plan.fps.toFixed(3)}fps · ${plan.pix_fmt}`;
 function paintMode() {
   const m = $("mode").value;
+  $("exactFastPanel").classList.toggle("hide",appMode==="join");
+  $("exactFast").disabled=busy || m!=="auto";
   $("mFast").classList.toggle("on", m === "copy");
   $("mEnc").classList.toggle("on", m === "encode");
   $("mAuto").classList.toggle("on", m === "auto" || m === "hybrid");
@@ -36,13 +39,14 @@ async function refreshPlan() {
     await timing;
     if (generation !== planGeneration || busy) return null;
     const plan = await invoke("plan_preview", {
-      paths: files.map(f => f.path), mode: $("mode").value, target: targetReq(),
+      paths: files.map(f => f.path), sources:files.map(sourceOptions), mode: $("mode").value, target: targetReq(),
       operation: appMode, picture, speed: currentSpeed(), toneMap: appMode === "join" && $("toneMap").checked,
       ext: outExt(), hw: $("hw").value,
     });
     if (generation !== planGeneration || busy) return null;
     if (!plan.fast_available && $("mode").value === "copy") {fastFallbackReason=plan.fast_reason || "素材或输出设置不兼容";$("mode").value = "auto";}
     if(plan.fast_available)fastFallbackReason="";
+    if(wantsExactFast()){plan.strategy="smart-cut";plan.smart_strategy="smart-cut";}
     exportPlan = plan;
     paintBframes(plan);
     paintMode();
@@ -57,10 +61,11 @@ async function refreshPlan() {
       ? (precise ? "高速拷贝：起点吸附到前一关键帧，结束点可能保留参考帧；精确边界请用编码模式。" : "高速拷贝：视频与音频保持原始质量，无需重新编码。")
       : m === "encode" ? "编码模式：全部重新编码，应用输出参数并保留精确切点。"
       : `智能模式 → ${strategyLabel(plan.strategy)}。` + (precise ? "为保留精确切点，截取与分割使用编码模式。" : plan.strategy === "hybrid" ? "仅处理不一致的素材，其余素材直接拷贝。" : plan.strategy === "copy-concat" ? "规格一致，直接无损拷贝。" : "按输出设置重新编码。");
+    if(wantsExactFast())hint="精确高速：先验证素材，首尾 GOP 编码、中间 GOP 原样拷贝。未通过验证时自动使用帧精确编码。";
     if (!plan.fast_available) hint += ` 高速不可用：${plan.fast_reason}`;
     $("modeHint").textContent = hint;
     plan.files.forEach((pf, i) => { if (files[i]) files[i].action = pf.action; });
-    $("vidInfo").textContent = `${plan.encoder} · ${plan.width}×${plan.height} · ${plan.fps.toFixed(3)}fps · ${plan.pix_fmt}`;
+    $("vidInfo").textContent = videoDescription(plan, wantsExactFast() ? "H.264 · 中间拷贝 / 边界 libx264（待验证）" : plan.encoder);
     $("audInfo").textContent = plan.audio;
     $("encodingSummary").title=pictureLabel();
     $("encodingSummary").textContent = plan.strategy === "copy-concat" ? "原样拷贝 · 无需重编码" : `${plan.width}×${plan.height} · ${plan.fps.toFixed(2)} fps · ${currentSpeed()}×`;
@@ -148,7 +153,7 @@ async function startExport() {
       const f = files[0];
       jobTotalDur = (f.duration || 0) / currentSpeed();
       res = await invoke("split_file", { req: {
-        file: f.path,
+        file: f.path, source:sourceOptions(f), exact_fast:wantsExactFast(),
         by: $("splitBy").value,
         value: splitValueNum(),
         ext: outExt(), output: out,
@@ -164,7 +169,7 @@ async function startExport() {
       const items = segments.map(s => ({ file: f.path, start: s.start, end: s.end }));
       jobTotalDur = items.reduce((a, it) => a + (it.end - it.start), 0) / currentSpeed();
       res = await invoke("render_timeline", { req: {
-        items, output: out, hw: $("hw").value,
+        items, source:sourceOptions(f), exact_fast:wantsExactFast(), output: out, hw: $("hw").value,
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value), threads: numOrNull($("threads").value),
         // 高速模式 = 关键帧对齐拷贝（快，但边界会吸附）；编码模式 = 帧精确（慢）
@@ -175,7 +180,7 @@ async function startExport() {
       jobTotalDur = files.reduce((a, f) => a + (f.duration||0), 0) / currentSpeed();
       res = await invoke("start_merge", { req: {
         repair_bframes: $("repairBframes").checked,
-        paths: files.map(f => f.path), output: out, mode: $("mode").value,
+        paths: files.map(f => f.path), sources:files.map(sourceOptions), output: out, mode: $("mode").value,
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value),
         gpu_decode: $("gpuDecode").checked, tone_map: $("toneMap").checked,
@@ -203,6 +208,15 @@ async function startExport() {
         );
       } else {
         setStatus(`完成 · ${(res.elapsed_ms/1000).toFixed(2)}s · ${fmtSize(res.output_bytes)}`, "ok");
+      }
+      const reports=res.exact_cuts||(res.exact_cut?[res.exact_cut]:[]);
+      if(reports.length){
+        const copied=reports.reduce((n,r)=>n+r.copied_frames,0),encoded=reports.reduce((n,r)=>n+r.encoded_frames,0),fallback=reports.filter(r=>r.fallback_reason);
+        const method=copied?`精确高速 · 复制 ${copied} 帧，边界编码 ${encoded} 帧${fallback.length?` · ${fallback.length} 段完整编码`:""}`:"帧精确编码";
+        $("jobMode").textContent=method;
+        const actualEncoder=copied ? `H.264 · 中间拷贝${encoded ? " / 边界 libx264" : ""}${fallback.length ? ` / 完整编码 ${plan.encoder}` : ""}` : plan.encoder;
+        $("jobVideo").textContent=videoDescription(plan,actualEncoder);
+        setStatus(`${$("status").textContent} · ${method}${fallback.length?`；${[...new Set(fallback.map(r=>r.fallback_reason))].join('；')}`:""}`,"ok");
       }
       finishJobDialog("done", $("status").textContent, res);
       if ($("afterBeep").checked) beep(true);
@@ -328,3 +342,5 @@ listen("merge-progress", (e) => {
   if (!busy || jobPhase !== "running") return;
   updateJobProgress(e.payload);
 });
+function wantsExactFast(){return appMode!=="join" && $("mode").value==="auto" && $("exactFast").checked;}
+$("exactFast").onchange=()=>{refreshPlan();updateProjectState();};

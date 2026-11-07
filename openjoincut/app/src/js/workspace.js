@@ -220,7 +220,7 @@ function render() {
       $("btnPlay").click();
     };
   });
-  paintPicture();paintRange();queueMicrotask(historyCommit);
+  paintPicture();paintSourceAudio();paintRange();queueMicrotask(historyCommit);
   // 文件增删/时长变化 → 分段进度条要跟着重画
   renderSeekSegments();
 
@@ -294,7 +294,8 @@ async function addPaths(paths) {
 
   }
   const known = new Set(files.map(f => f.path));
-  const fresh = paths.filter(p => !known.has(p));
+  // A repeated source in a join is an independent clip with its own options.
+  const fresh = appMode === "join" ? paths : paths.filter(p => !known.has(p));
   if (!fresh.length) return;
   mediaImporting++; updateProjectState();
   setStatus(`正在读取 ${fresh.length} 个文件…`);

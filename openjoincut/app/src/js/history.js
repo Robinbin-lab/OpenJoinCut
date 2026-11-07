@@ -3,7 +3,10 @@ let editHistory=[],historyIndex=-1,historyRestoring=false,historyLastTime=0;
 function historyState(){return {document:projectSnapshot(),media:files.slice(),segSel};}
 function historyLabel(a,b){
   if(a.mode!==b.mode)return "切换编辑模式";
-  if(JSON.stringify(a.files)!==JSON.stringify(b.files))return a.files.length===b.files.length?"调整素材顺序":"更改素材列表";
+  if(JSON.stringify(a.files)!==JSON.stringify(b.files)){
+    if(JSON.stringify(a.files.map(f=>f.path))===JSON.stringify(b.files.map(f=>f.path)))return "调整素材音轨或画面";
+    return a.files.length===b.files.length?"调整素材顺序":"更改素材列表";
+  }
   if(JSON.stringify(a.picture)!==JSON.stringify(b.picture))return "调整画面";
   if(JSON.stringify(a.segments)!==JSON.stringify(b.segments))return "修改截取区间";
   if(a.mark_in!==b.mark_in||a.mark_out!==b.mark_out)return "修改入点／出点";
