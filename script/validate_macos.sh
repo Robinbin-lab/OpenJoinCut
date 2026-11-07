@@ -15,6 +15,8 @@ ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=360x640:r=25:d=2' \
   -c:v libx264 -preset fast -pix_fmt yuv420p "$QA/竖屏 无音轨.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 -c copy \
   -bsf:v 'setts=pts=DTS' "$QA/B帧时间戳异常.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/B帧时间戳异常.mp4" -map 0:v:0 -map 0:a:0 -c copy \
+  -bsf:a "setts=pts='PTS-gte(N,100)*448':dts='DTS-gte(N,100)*448'" "$QA/AAC 中途短包.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 \
   -c:v copy -bsf:v 'setts=pts=DTS' -c:a aac_at -profile:a 4 -ar 44100 -ac 2 -b:a 48k "$QA/HE-AAC 时间戳异常.mp4"
 ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=160x90:r=30:d=1' \
@@ -50,7 +52,7 @@ SANDBOX
   PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/sandbox-exec -f "$QA/standalone.sb" \
     "$APP/Contents/MacOS/openjoincut-app" > "$QA/standalone.log" 2>&1 &
   QA_PID=$!
-  trap 'kill "$QA_PID" 2>/dev/null || true' EXIT
+  trap 'kill "$QA_PID" 2>/dev/null || true; wait "$QA_PID" 2>/dev/null || true' EXIT
 else
   OB_QA=1 "$ROOT/script/build_and_run.sh" --verify
 fi

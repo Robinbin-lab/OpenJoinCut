@@ -62,8 +62,8 @@ async function handleAppMenuAction(payload) {
     "ob.help":()=>openInformation("使用说明与快捷键",[["撤销 / 重做","⌘Z / ⌘⇧Z（文本框内保留文字撤销）"],["打开视频","⌘O"],["工程","⌘N 新建 · ⌘⇧O 打开 · ⌘S 保存"],["编辑方式","⌘1 截取 · ⌘2 分割 · ⌘3 拼接 · ⌘0 首页"],
       ["播放定位","空格 播放/暂停 · Option + 左右键 前后 5 秒 · Control + Option + 左右键 前后 10 秒"],["逐帧","逗号 / 句号 · Shift + 左右键"],["关键帧","Control + 左右键"],["截取标记","[ 入点 · ] 出点 · 添加分段"],["设置 / 导出","⌘, 设置 · ⌘Return 输出设置"]],
       ["剪切：截取所需区间为一个视频，或切换分割生成多个文件。拼接：拖动素材卡片调整合并顺序。", "工程只记录编辑和素材路径。默认输出参数在设置中管理，单次参数在“开始”中调整。"]),
-    "ob.about":()=>openInformation("关于 OpenJoinCut",[["版本","OpenJoinCut 0.2.0 Beta 4"],["许可","项目源码 MIT；含 GPL 组件的发行组合遵循 GPL-3.0-or-later"],["组件","Rust · Tauri · FFmpeg · libmpv · Feather Icons"]],
-      ["本地视频截取、分割与拼接工具。所有视频处理在本机完成。","OpenJoinCut 是独立开源项目，与 Bandicut / Bandicam 官方无关联。Mac 发行包内置 FFmpeg 与 libmpv。","此测试发行版未经过 Apple 公证；完整许可证与组件源码信息见应用包 Resources/Licenses 和 GitHub Release。"]),
+    "ob.about":()=>openInformation("关于 OpenJoinCut",[["版本",`${appInfo.product} ${appInfo.version}（build ${appInfo.build}）`],["许可","项目源码 MIT；含 GPL 组件的发行组合遵循 GPL-3.0-or-later"],["组件","Rust · Tauri · FFmpeg · libmpv · Feather Icons"]],
+      ["本地视频截取、分割与拼接工具。所有视频处理在本机完成。","OpenJoinCut 是独立开源项目，与 Bandicut / Bandicam 官方无关联。Mac 发行包内置 FFmpeg 与 libmpv。","Mac 发行包采用免费 ad-hoc 签名，未经过 Apple 公证；完整许可证与组件源码信息见应用包 Resources/Licenses 和 GitHub Release。"]),
     "ob.exit":requestProjectClose,
   };
   try {

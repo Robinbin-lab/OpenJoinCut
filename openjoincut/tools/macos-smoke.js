@@ -63,6 +63,7 @@
     config = await call("qa_config");
     await until(() => window.__obReady, 45000);
     await test("cold-start-home", async () => {
+      check(appInfo.version===config.version && appInfo.build>0 && $("appVersion").textContent.includes(appInfo.version),"release metadata differs between UI and binary");
       check(!$("home").classList.contains("hide"), "home not visible");
       check(document.querySelectorAll(".home .mode").length===2 && !$("railSplit") && !$("modeSplit"), "separate split entry remains");
       $("modeCut").click();
@@ -333,6 +334,16 @@
       const result=await exportUI("timing-he-aac","copy");
       check($("jobMessage").textContent.includes("已修复 1 段")&&$("jobMessage").textContent.includes("无需重新编码"),"HE-AAC repair result missing");
       const [report]=await call("inspect_bframes",{paths:[result.output]});check(!report.anomaly,"HE-AAC output still broken");
+      return result;
+    });
+    await test("bframe-continuous-interior-short-aac-packet", async () => {
+      while(files.length) removeAt(files.length-1);
+      await addPaths([`${config.root}/AAC 中途短包.mp4`]);
+      await openExportDialog();
+      check($("repairBframes").checked && $("bframeHint").textContent.includes("导出前校验"),"full-clock validation hint missing");
+      const result=await exportUI("timing-short-aac","copy");
+      check($("jobMessage").textContent.includes("已修复 1 段"),"short AAC edit failed repair");
+      const [report]=await call("inspect_bframes",{paths:[result.output]});check(!report.anomaly,"short AAC output remains broken");
       return result;
     });
     await test("bframe-input-change-and-unsupported-state", async () => {

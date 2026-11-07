@@ -1,0 +1,8 @@
+{
+  "product": "OpenJoinCut",
+  "version": "0.2.0",
+  "build": 8,
+  "channel": "stable",
+  "minimum_macos": "27.0",
+  "macos_arch": "arm64"
+}

@@ -4,7 +4,7 @@
   <p><strong>Cut, split, and join videos on your own computer.</strong></p>
   <p>Copy compatible streams without re-encoding. Encode when needed. Save your work as a project.</p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4">Download the Mac beta</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0">Download for Mac</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
 </div>
 
 ## What is OpenJoinCut?
@@ -19,7 +19,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 
 | Item | Status |
 | --- | --- |
-| Version | **0.2.0 Beta 4** — audio export and project persistence, per-clip transforms, range handles, and precise smart cutting |
+| Version | **0.2.0** — audio export and project persistence, per-clip transforms, range handles, and precise smart cutting |
 | Supported package | **Apple Silicon Macs, macOS 27.0 or later** |
 | Downloads | DMG and ZIP, including FFmpeg, libmpv, and required native dependencies |
 | End-user dependencies | No Homebrew, Rust, or developer tools required |
@@ -27,9 +27,9 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 | Language | The application UI is currently Simplified Chinese; project documentation is available in Chinese and English |
 | Other platforms | No validated Intel Mac, older macOS, or Windows package is included in this release |
 
-Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
+Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
 
-Because this beta is **not notarized**, macOS may block its first launch. After verifying that the download came from this project, open **System Settings → Privacy & Security** and use **Open Anyway** for the blocked application. Managed devices may prevent this override. Do not disable Gatekeeper globally. Additional [installation notes](docs/INSTALL.md) are currently in Chinese.
+Because this distribution is **not notarized**, macOS may block its first launch. After verifying that the download came from this project, open **System Settings → Privacy & Security** and use **Open Anyway** for the blocked application. Managed devices may prevent this override. Do not disable Gatekeeper globally. Additional [installation notes](docs/INSTALL.md) are currently in Chinese.
 
 The release also includes `SHA256SUMS.txt` and a corresponding-source archive. Checksums verify download integrity; they do not replace an Apple developer identity signature.
 
@@ -98,7 +98,7 @@ The join dialog can detect supported cases where **H.264 B-frame presentation or
 
 This is a sampled check for a specific class of H.264 problems. It is not a complete media diagnostic and cannot fix every playback stutter, codec issue, or damaged file.
 
-Supported cases include the verified progressive, constant-frame-rate H.264 timing anomaly with AAC-LC, HE-AAC, HE-AAC v2, or no audio. Audio timing uses the discovered codec parameters. Unknown frame sizes, excessive audio/video duration differences, and mid-stream clock discontinuities stop repair instead of reporting success.
+Supported cases include the verified progressive, constant-frame-rate H.264 timing anomaly with AAC-LC, HE-AAC, HE-AAC v2, or no audio. Audio timing uses discovered codec parameters and a complete preflight scan. Continuous shortened interior AAC packets are retained. Unknown frame sizes, excessive audio/video duration differences, and mid-stream clock discontinuities stop repair instead of reporting success.
 
 ### Projects and recovery
 
@@ -141,13 +141,13 @@ See [BUILD.md](docs/BUILD.md) for the release workflow (currently in Chinese). P
 
 ## Validation and limitations
 
-Beta 4 passed **161 Rust tests, 57 UI/interaction checks, and 14 exported-file/capture checks**. Distinct synthetic audio tones verify stream selection across copy, hybrid, encoding, cutting, splitting, and B-frame repair, including muted segments and project restoration. Precise smart-cut outputs pass FFmpeg and macOS system decoding; the 150 copied interior frames decode identically to the source.
+0.2.0 passed **162 Rust tests, 58 UI/interaction checks, and 15 exported-file/capture checks**. Distinct synthetic audio tones verify stream selection across copy, hybrid, encoding, cutting, splitting, and B-frame repair, including muted segments and project restoration. Precise smart-cut outputs pass FFmpeg and macOS system decoding; the 150 copied interior frames decode identically to the source.
 
 - A separate, freshly configured Mac has not yet been tested. Intel Macs, older macOS versions, and Windows releases still need adaptation and validation.
 - Each material exports one selected audio track (the first by default), or no audio. Multiple simultaneous audio tracks, subtitles and attachments are not preserved. Video track selection still affects preview only; export uses the first video track.
 - Picture rotation/flips can be applied per material or to all materials. Project v3 stores these overrides and audio choices and reads v1/v2 projects; older versions cannot read v3 projects.
 - High-speed cutting, mixed joining, and B-frame repair have input/format restrictions. Lossless processing is not available for every input.
-- This is a beta distribution without Developer ID signing or Apple notarization.
+- This Mac distribution is ad-hoc signed, without Developer ID signing or Apple notarization.
 
 Issue reports are welcome. Include reproduction steps, the OS version, sanitized media properties, and the error message. Do not post private videos, secrets, or full project/log files containing personal paths.
 

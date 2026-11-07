@@ -32,7 +32,7 @@ typedef struct {
     AVIOContext *io;
     FileIO file;
     int v, a, repair, delay, audio_samples;
-    int64_t span, frames, audio_frames, step;
+    int64_t span, frames, audio_frames, step, audio_span, short_audio_packets;
     AVRational fps;
 } Input;
 static int interrupt_io(void *arg) {
@@ -258,6 +258,79 @@ static int inspection_control(void *opaque, double progress) {
     (void)progress;
     return 0;
 }
+
+// MP4 edits can shorten an AAC packet inside a track, not just its final packet.
+// Accept those edits only when the following DTS continues exactly at the prior
+// packet's declared end. Never close a real gap or rewrite an overlapping clock.
+// Scan before creating an output: the measured clock also determines video span.
+static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
+    if (i->a < 0)
+        return 0;
+    AVStream *a = i->f->streams[i->a];
+    AVPacket *p = av_packet_alloc();
+    if (!p)
+        return AVERROR(ENOMEM);
+    int ret;
+    int64_t count = 0, sum = 0, first = AV_NOPTS_VALUE, previous = AV_NOPTS_VALUE, previous_duration = 0;
+    i->short_audio_packets = 0;
+    while ((ret = av_read_frame(i->f, p)) >= 0) {
+        if (p->stream_index == i->a) {
+            int64_t samples = av_rescale_q(p->duration, a->time_base,
+                                           (AVRational){1, a->codecpar->sample_rate});
+            if (p->dts == AV_NOPTS_VALUE || p->pts != p->dts || samples <= 0 ||
+                samples > i->audio_samples + 1 || count >= i->audio_frames) {
+                snprintf(detail, detail_size, "invalid AAC packet clock at packet %lld", (long long)count);
+                ret = AVERROR_INVALIDDATA;
+                break;
+            }
+            int64_t step = previous == AV_NOPTS_VALUE ? previous_duration :
+                av_rescale_q(p->dts - previous, a->time_base,
+                             (AVRational){1, a->codecpar->sample_rate});
+            if (previous != AV_NOPTS_VALUE && llabs(step - previous_duration) > 1) {
+                snprintf(detail, detail_size,
+                         "audio clock discontinuity at packet %lld (%.3f s): step=%lld, previous duration=%lld samples",
+                         (long long)count, p->dts * av_q2d(a->time_base),
+                         (long long)step, (long long)previous_duration);
+                ret = AVERROR_INVALIDDATA;
+                break;
+            }
+            if (first == AV_NOPTS_VALUE)
+                first = p->dts;
+            int64_t relative = av_rescale_q(p->dts - first, a->time_base,
+                                            (AVRational){1, a->codecpar->sample_rate});
+            if (llabs(relative - sum) > 1) {
+                snprintf(detail, detail_size, "cumulative AAC clock drift at packet %lld", (long long)count);
+                ret = AVERROR_INVALIDDATA;
+                break;
+            }
+            previous = p->dts;
+            previous_duration = samples;
+            // Keep the existing complete-frame tail/priming reconciliation.
+            // Interior edits retain their actual duration and all packet data.
+            if (count == i->audio_frames - 1)
+                samples = i->audio_samples;
+            else if (samples < i->audio_samples - 1)
+                i->short_audio_packets++;
+            if (sum > INT64_MAX - samples) {
+                ret = AVERROR_INVALIDDATA;
+                break;
+            }
+            sum += samples;
+            count++;
+        }
+        av_packet_unref(p);
+    }
+    av_packet_free(&p);
+    if (ret == AVERROR_EOF && count == i->audio_frames) {
+        i->audio_span = av_rescale_q(sum, (AVRational){1, a->codecpar->sample_rate}, AV_TIME_BASE_Q);
+        return 0;
+    }
+    if (ret == AVERROR_EOF) {
+        snprintf(detail, detail_size, "AAC packet count changed during B-frame repair");
+        return AVERROR_INVALIDDATA;
+    }
+    return ret;
+}
 int ob_inspect_bframes(const char *path, int audio_index, char *report, size_t report_size, char *error, size_t error_size) {
     Input input = {0};
     Interrupt intr = {inspection_control, NULL};
@@ -282,6 +355,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                      char *report, size_t report_size) {
     int ret = 0, header = 0, repaired = 0, detected = 0;
     const char *phase = "preflight";
+    char clock_detail[384] = "audio clock validation failed";
     Input *inputs = calloc(count, sizeof(*inputs));
     AVFormatContext *out = NULL;
     AVPacket *packet = av_packet_alloc();
@@ -292,7 +366,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
     AVDictionary *options = NULL;
     AVIOContext *output_io = NULL;
     FileIO output_file = {-1, &intr};
-    int64_t total = 0, total_packets = 0, written_v = 0, written_a = 0;
+    int64_t total = 0, total_packets = 0, written_v = 0, written_a = 0, short_audio_packets = 0;
     if (!inputs || !packet || count < 1) {
         ret = AVERROR(EINVAL);
         goto done;
@@ -349,12 +423,21 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                 ret = AVERROR(ENOSYS);
                 goto done;
             }
-            // Use the audio sample clock to spread tiny source tail differences
+            close_input(i);
+            if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
+                goto done;
+            v = i->f->streams[i->v];
+            a = i->a >= 0 ? i->f->streams[i->a] : NULL;
+            if ((ret = inspect_audio_clock(i, clock_detail, sizeof(clock_detail))) < 0) {
+                phase = clock_detail;
+                goto done;
+            }
+            short_audio_packets += i->short_audio_packets;
+            // Use the verified audio clock to spread tiny source tail differences
             // over the clip, rather than holding one frame at each junction.
             i->span = av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
             if (a) {
-                int64_t ad = av_rescale_q(i->audio_frames * i->audio_samples, (AVRational){1, a->codecpar->sample_rate},
-                                          AV_TIME_BASE_Q);
+                int64_t ad = i->audio_span;
                 // Only reconcile a small tail/priming difference. Larger differences
                 // need an explicit edit, not an automatic change of playback speed.
                 if (llabs(ad - i->span) > 250000) {
@@ -498,7 +581,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         int64_t n = 0, an = 0, gop = 0, previous_dts = AV_NOPTS_VALUE;
-        int64_t previous_audio_dts = AV_NOPTS_VALUE;
+        int64_t previous_audio_dts = AV_NOPTS_VALUE, previous_audio_duration = 0, audio_samples_written = 0;
         unsigned char *seen = NULL;
         if (i->repair) {
             seen = calloc((size_t)i->frames, 1);
@@ -582,10 +665,8 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                 packet->stream_index = 0;
             } else if (a && packet->stream_index == i->a) {
                 if (i->repair) {
-                    // Guard the entire audio clock too: inspection must not
-                    // turn a discontinuous/variable audio timeline into a
-                    // seemingly successful B-frame repair. A short tail packet
-                    // is valid; its payload and skip-sample metadata are kept.
+                    // Revalidate while writing in case the input changed after
+                    // preflight. Continuous short packets keep their durations.
                     if (packet->dts == AV_NOPTS_VALUE || packet->pts != packet->dts) {
                         phase = "invalid audio timestamps; B-frame repair stopped";
                         ret = AVERROR_INVALIDDATA;
@@ -593,19 +674,22 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                     }
                     int64_t samples = av_rescale_q(packet->duration, a->time_base,
                                                   (AVRational){1, a->codecpar->sample_rate});
-                    int64_t step = previous_audio_dts == AV_NOPTS_VALUE ? i->audio_samples :
+                    int64_t step = previous_audio_dts == AV_NOPTS_VALUE ? previous_audio_duration :
                         av_rescale_q(packet->dts - previous_audio_dts, a->time_base,
                                      (AVRational){1, a->codecpar->sample_rate});
-                    if (llabs(step - i->audio_samples) > 1 || samples <= 0 ||
-                        samples > i->audio_samples + 1 ||
-                        (samples < i->audio_samples - 1 && an != i->audio_frames - 1)) {
+                    if ((previous_audio_dts != AV_NOPTS_VALUE && llabs(step - previous_audio_duration) > 1) ||
+                        samples <= 0 || samples > i->audio_samples + 1) {
                         phase = "audio clock changed; B-frame repair stopped";
                         ret = AVERROR_INVALIDDATA;
                         break;
                     }
                     previous_audio_dts = packet->dts;
-                    packet->pts = packet->dts = us(an * i->audio_samples, (AVRational){1, a->codecpar->sample_rate});
-                    packet->duration = us(i->audio_samples, (AVRational){1, a->codecpar->sample_rate});
+                    previous_audio_duration = samples;
+                    if (an == i->audio_frames - 1)
+                        samples = i->audio_samples;
+                    packet->pts = packet->dts = us(audio_samples_written, (AVRational){1, a->codecpar->sample_rate});
+                    packet->duration = us(samples, (AVRational){1, a->codecpar->sample_rate});
+                    audio_samples_written += samples;
                     an++;
                 } else {
                     int64_t origin = a->start_time == AV_NOPTS_VALUE ? 0 : a->start_time;
@@ -647,6 +731,11 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
             ret = 0;
         if (!ret && i->repair && (n != i->frames || (a && an != i->audio_frames)))
             ret = AVERROR_INVALIDDATA;
+        if (!ret && i->repair && a &&
+            us(audio_samples_written, (AVRational){1, a->codecpar->sample_rate}) != i->audio_span) {
+            phase = "audio clock changed after preflight; source may have been modified";
+            ret = AVERROR_INVALIDDATA;
+        }
         free(seen);
         if (parser) {
             av_parser_close(parser);
@@ -670,9 +759,9 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         snprintf(report, report_size,
                  "{\"route\":\"direct-remux\",\"repaired_timestamp_files\":%d,\"detected_timestamp_files\":%"
                  "d,\"video_packets\":%lld,\"audio_"
-                 "packets\":%lld,\"chapters\":%u,\"duration_us\":%lld}",
+                 "packets\":%lld,\"chapters\":%u,\"duration_us\":%lld,\"short_audio_packets\":%lld}",
                  repaired, detected, (long long)written_v, (long long)written_a, out->nb_chapters,
-                 (long long)total);
+                 (long long)total, (long long)short_audio_packets);
         control(opaque, 1);
     }
 done:

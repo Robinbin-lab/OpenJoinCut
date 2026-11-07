@@ -172,6 +172,26 @@ fn changing_aac_clock_fails_without_replacing_output() {
 }
 
 #[test]
+fn continuous_short_aac_packet_inside_track_is_repaired_losslessly() {
+ let d=dir("short_aac");let base=fixture(&d,true);let src=d.join("short.mp4");let out=d.join("fixed.mp4");
+ // A splice edit shortens packet 159 to 576 samples; packet 160 starts at
+ // its actual end. This is continuous, unlike the deliberate gap above.
+ run(&["-v","error","-y","-i",&base,"-map","0:v:0","-map","0:a:0","-c","copy","-bsf:a","setts=pts='PTS-gte(N,160)*448':dts='DTS-gte(N,160)*448'",src.to_str().unwrap()]);
+ assert_eq!(openjoincut_engine::bframes::inspect(src.to_str().unwrap()).unwrap().status,"repairable");
+ let r=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
+ assert_eq!(r.diagnostics.as_ref().unwrap()["short_audio_packets"],1);
+ assert_eq!(r.diagnostics.as_ref().unwrap()["repaired_timestamp_files"],1);
+ for stream in ["0:v:0","0:a:0"]{assert_eq!(hashes(src.to_str().unwrap(),stream),hashes(out.to_str().unwrap(),stream));}
+ let packets=|p:&Path|{let o=Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_packets","-show_entries","packet=pts,duration","-of","json"]).arg(p).output().unwrap();let v:serde_json::Value=serde_json::from_slice(&o.stdout).unwrap();v["packets"].as_array().unwrap().iter().map(|p|(p["pts"].as_i64().unwrap(),p["duration"].as_i64().unwrap())).collect::<Vec<_>>()};
+ let source=packets(&src);let fixed=packets(&out);assert_eq!(source.len(),fixed.len());
+ assert!(fixed.iter().any(|(_,duration)|*duration==576));
+ assert!(fixed.windows(2).all(|p|p[1].0==p[0].0+p[0].1),"short edit produced an audio gap or overlap");
+ for (s,f) in source.iter().zip(&fixed).take(source.len()-1){assert_eq!(s.1,f.1);assert_eq!(s.0-source[0].0,f.0-fixed[0].0);}
+ let o=Command::new("ffmpeg").args(["-v","warning","-i",out.to_str().unwrap(),"-map","0:v:0","-map","0:a:0","-f","null","-"]).output().unwrap();assert!(o.status.success());assert!(o.stderr.is_empty(),"{}",String::from_utf8_lossy(&o.stderr));
+ std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn video_without_b_frames_is_not_a_timing_anomaly() {
  let d=dir("no_b");let src=d.join("source.mp4");
  run(&["-v","error","-y","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-c:v","libx264","-bf","0",src.to_str().unwrap()]);

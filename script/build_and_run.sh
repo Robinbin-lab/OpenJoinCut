@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/script/env.sh"
 MODE="${1:-run}"
 case "$MODE" in run|--build-only|--verify|--debug|--logs|--telemetry) ;; *) echo "Unknown mode: $MODE" >&2; exit 2 ;; esac
-APP="$ROOT/dist/OpenJoinCut.app"
+FINAL_APP="$ROOT/dist/OpenJoinCut.app"
 PROFILE="${OB_PROFILE:-debug}"
 ARGS=(build --manifest-path "$ROOT/openjoincut/Cargo.toml" -p openjoincut-app --features custom-protocol)
 if [[ "$PROFILE" == release ]]; then ARGS+=(--release); fi
@@ -14,6 +14,10 @@ if pgrep -x openjoincut-app >/dev/null; then
   exit 1
 fi
 cargo "${ARGS[@]}"
+mkdir -p "$ROOT/dist"
+BUILD_DIR="$(mktemp -d "$ROOT/dist/.app-build.XXXXXX")"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+APP="$BUILD_DIR/OpenJoinCut.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/openjoincut/target/$PROFILE/openjoincut-app" "$APP/Contents/MacOS/openjoincut-app"
 ICON="$ROOT/openjoincut/app/src-tauri/icons/icon.png"
@@ -29,29 +33,19 @@ if [[ ! -f "$ICNS" || "$ICON" -nt "$ICNS" ]]; then
   iconutil -c icns "$ICONSET" -o "$ICNS"
 fi
 cp "$ICNS" "$APP/Contents/Resources/OpenJoinCut.icns"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>OpenJoinCut</string>
-<key>CFBundleDisplayName</key><string>OpenJoinCut</string>
-<key>CFBundleExecutable</key><string>openjoincut-app</string>
-<key>CFBundleIconFile</key><string>OpenJoinCut.icns</string>
-<key>CFBundleIdentifier</key><string>com.openjoincut.desktop</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSPrincipalClass</key><string>NSApplication</string>
-</dict></plist>
-PLIST
+python3 "$ROOT/script/release_meta.py" --write-info "$APP" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET"
 codesign --force --sign - "$APP"
+if [[ -e "$FINAL_APP" ]]; then mv "$FINAL_APP" "$BUILD_DIR/Previous.app"; fi
+if ! mv "$APP" "$FINAL_APP"; then
+  if [[ -d "$BUILD_DIR/Previous.app" ]]; then mv "$BUILD_DIR/Previous.app" "$FINAL_APP"; fi
+  exit 1
+fi
+APP="$FINAL_APP"
 if [[ "$MODE" == --build-only ]]; then echo "$APP"; exit 0; fi
 if [[ "$MODE" == --debug ]]; then exec lldb -- "$APP/Contents/MacOS/openjoincut-app"; fi
 mkdir -p "$ROOT/artifacts/runtime"
 OPEN_ARGS=(-n)
-for name in OPENJOINCUT_QA_DIR OPENJOINCUT_MPV_DEBUG OPENJOINCUT_MPV_LOG OPENJOINCUT_MPV_DLL FFMPEG; do
+for name in OPENJOINCUT_CONFIG_DIR OPENJOINCUT_QA_DIR OPENJOINCUT_MPV_DEBUG OPENJOINCUT_MPV_LOG OPENJOINCUT_MPV_DLL FFMPEG; do
   if [[ -n "${!name:-}" ]]; then OPEN_ARGS+=(--env "$name=${!name}"); fi
 done
 /usr/bin/open "${OPEN_ARGS[@]}" "$APP"

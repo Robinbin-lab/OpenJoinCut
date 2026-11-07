@@ -1138,6 +1138,12 @@ async fn preview_set_visible(state: State<'_, AppState>, visible: bool) -> Resul
 mod menu;
 mod lifecycle;
 
+#[tauri::command]
+fn app_info() -> Result<serde_json::Value, String> {
+    serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../release.json")))
+        .map_err(|e| format!("发行信息无法读取：{e}"))
+}
+
 fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1159,6 +1165,7 @@ fn main() {
     let builder = builder.plugin(qa::plugin());
     builder
         .invoke_handler(tauri::generate_handler![
+            app_info,
             preferences::load_preferences,
             preferences::default_preferences,
             preferences::save_preferences,

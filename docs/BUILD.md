@@ -18,6 +18,9 @@ bash script/validate_macos.sh
 
 ## 独立发行包
 
+版本、构建号和支持范围统一来自根目录 `release.json`。先按下方步骤备齐依赖源码和 Rust vendor，再运行 `bash script/release_macos.sh` 可串行完成测试、隔离 UI 验收、生产构建、打包、包内容比对与源码归档。该脚本不发布 GitHub，也不使用 Apple 付费凭据。
+
+
 ```sh
 source script/release_env.sh
 python3 script/collect_distribution_sources.py
@@ -35,6 +38,8 @@ python3 script/archive_sources.py
 `release_env.sh` 启用优化编译、生产资源协议以及编译路径重映射。
 发布前的最后一次构建不设置 `OB_QA=1`，因此不会包含测试 RPC 或自动操作脚本。
 `bundle_macos.py` 递归复制依赖，重写 Mach-O 加载路径并验证私人编译路径没有残留。
+`package_macos.sh` 每次使用新的生成目录，并拒绝包含 QA RPC 的构建；DMG 只读挂载、ZIP 解包后均与生产应用逐文件比对。公开源码导出也重建受管理目录，避免残留已经移除的文件；已有 Git 工作区不干净时会停止。
+
 `sign_macos.sh` 仅执行 ad-hoc 签名，不提供 Developer ID 身份，也不执行公证。
 
 源码包包含第三方上游源文件、校验和、Homebrew 配方和补丁，及固定 Cargo.lock 的 Rust 源码。

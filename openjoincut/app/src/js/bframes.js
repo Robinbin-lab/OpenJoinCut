@@ -6,7 +6,7 @@ const timingReasons = {
   short_sample: "样本不足，暂不支持判断", picture_order: "发现异常，但画面顺序超出安全修复范围",
   clock: "发现异常，但帧率或时间轴超出安全修复范围", audio: "发现异常，但音轨超出安全修复范围",
   duration: "发现异常，但音视频时长差超过安全修复范围",
-  flattened_pts: "显示时间戳异常，可无损修复", sample_clear: "抽检未发现已支持的异常",
+  flattened_pts: "显示时间戳异常，可尝试无损修复；导出时校验全片", sample_clear: "抽检未发现已支持的异常",
 };
 async function refreshBframes() {
   const paths = files.map(f => f.path);
@@ -50,14 +50,14 @@ function paintBframes(plan) {
     bframeDefaultApplied = true;
   }
   $("bframePanel").dataset.state = repairable ? "repairable" : unknown ? "unsupported" : "clear";
-  $("bframeStatus").textContent = repairable ? `${repairable} 个可无损修复${unknown ? ` · ${unknown} 个未能确认` : ""}`
+  $("bframeStatus").textContent = repairable ? `${repairable} 个可尝试无损修复${unknown ? ` · ${unknown} 个未能确认` : ""}`
     : unknown ? `${unknown} 个暂不支持判断或检测失败` : "抽检未发现此类异常";
   const encoding = !!plan && plan.strategy !== "copy-concat";
   $("bframePanel").dataset.encoding = String(encoding && repairable > 0);
   let hint = unsafe ? "部分素材已发现异常，但超出安全修复范围。请移除这些素材后再修复其余文件；本版不提供未经验证的转码修复。"
     : repairable ? $("repairBframes").checked
       ? encoding ? "时间戳修复本身无需重编码；当前输出设置或素材规格需要重新编码，将先修复再按所选模式处理，耗时与画质可能变化。"
-        : "无损修复：重建显示时间戳，无需重新编码，保留视频与音频的压缩数据。"
+        : "尝试无损修复：重建显示时间戳，保留视频与音频压缩数据，无需重新编码。导出前校验整条音频时间轴；若有不连续或超出范围，将说明原因并停止。"
       : "可勾选进行无损修复，无需重新编码。未勾选将保留原始时间戳关系，卡顿可能仍然存在。"
     : unknown ? "未能确认的文件不等于正常；本版仅修复已验证的 H.264 异常。"
     : "B 帧是正常的编码方式。当前抽检未发现已支持的时间戳异常，无需勾选修复。";

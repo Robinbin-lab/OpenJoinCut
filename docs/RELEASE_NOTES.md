@@ -1,3 +1,16 @@
+# OpenJoinCut 0.2.0
+
+- 修复 B 帧处理在中途连续短 AAC 包处误报 audio clock changed 的问题。导出前验证整条音轨，保留短包实际时长、压缩数据与音频选择；真实不连续、累计漂移和超出范围的时钟仍会停止。
+- 检测文案明确“可尝试”，避免将抽检结果当成全片修复保证。
+- 统一版本和构建号；使用新的构建、打包与源码生成目录。生产包检查拒绝 QA RPC，验证依赖、最低系统、许可证、ZIP/DMG 内容与签名完整性。
+
+- Fixed B-frame repair rejecting a continuous, shortened interior AAC packet. Preflight validates the complete audio clock and retains compressed packets and selected audio. True discontinuities and excessive clock differences remain errors.
+- Clarified sampled detection versus whole-file validation. Centralized release metadata; fresh staging and production/QA checks; ZIP/DMG contents verified against the validated app.
+
+**Apple Silicon / macOS 27.0+. Ad-hoc signed, not notarized. No cross-machine Mac validation.**
+
+---
+
 # OpenJoinCut 0.2.0 Beta 4
 
 - 音轨选择实际用于预览和所有导出路径，包括 B 帧修复；每个素材可选一条音轨或不导出音频。工程 v3 保存选择，兼容读取 v1/v2。

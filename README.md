@@ -4,7 +4,7 @@
   <p><strong>在本机完成视频截取、分割与拼接。</strong></p>
   <p>优先无损处理，需要时再编码；用工程保存每一次编辑。</p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4">下载 Mac 测试版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0">下载 Mac 版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
 </div>
 
 ## OpenJoinCut 是什么？
@@ -19,7 +19,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 版本 | **0.2.0 Beta 4**：音轨导出与工程恢复闭环、逐素材画面调整、时间轴选区与精确高速截取 |
+| 版本 | **0.2.0**：修复 B 帧处理对中途连续短 AAC 包的误判；完善音轨、工程和发行流程 |
 | 发行平台 | **Apple Silicon Mac（M 系列），macOS 27.0+** |
 | 安装方式 | DMG 或 ZIP；随包包含 FFmpeg、libmpv 和所需原生依赖 |
 | 用户依赖 | 无需安装 Homebrew、Rust 或其他开发工具 |
@@ -27,7 +27,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 | 语言 | 应用界面目前为简体中文；项目介绍提供中英文 |
 | 其他平台 | 尚无本次版本的 Intel Mac、旧版 macOS 或经过验证的 Windows 安装包 |
 
-从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0-beta.4) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
+从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
 
 发行页同时提供 `SHA256SUMS.txt` 和对应源码包。不要通过关闭系统的全局安全保护来安装。
 
@@ -92,7 +92,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 - **需要编码时**，明确提示处理方式和画质取舍，再由用户选择。
 - **未发现异常或不在支持范围内时**，说明检测结果，不把正常 B 帧当成错误。
 
-支持已验证的渐进式恒定帧率 H.264 时间戳异常，音轨覆盖 AAC-LC、HE-AAC 和 HE-AAC v2，也支持无音轨。音频时钟来自实际编码参数；音视频时长差过大、未知帧长度或时间轴中途变化时会停止修复，避免错误地显示成功。
+支持已验证的渐进式恒定帧率 H.264 时间戳异常，音轨覆盖 AAC-LC、HE-AAC 和 HE-AAC v2，也支持无音轨。音频时钟来自实际编码参数，并在导出前扫描整条音轨。支持时间轴连续的中途短 AAC 包；真实间隙、重叠、累计漂移、未知帧长度或音视频时长差过大时会停止修复，避免错误地显示成功。
 
 当前是针对特定 H.264 异常的抽检与修复，不能代替完整媒体诊断，也不代表可以修复所有播放器卡顿、编码格式或损坏文件。
 
@@ -139,13 +139,13 @@ bash script/validate_macos.sh
 
 ### 测试与已知限制
 
-Beta 4 通过 **161 项 Rust 测试、57 项 UI/操作测试、14 项导出/截图校验**。音轨测试解码不同频率的合成声音，覆盖高速、混合、编码、截取、分割和 B 帧修复；工程保存恢复和静音段拼接一并验证。精确高速输出通过 FFmpeg 与 macOS 系统解码，中间 150 帧的解码画面与原片一致。
+0.2.0 通过 **162 项 Rust 测试、58 项 UI/操作测试、15 项导出/截图校验**。音轨测试解码不同频率的合成声音，覆盖高速、混合、编码、截取、分割和 B 帧修复；工程保存恢复和静音段拼接一并验证。精确高速输出通过 FFmpeg 与 macOS 系统解码，中间 150 帧的解码画面与原片一致。
 
 - 尚未在另一台全新 Mac 上验收；Intel Mac、旧系统和 Windows 发行仍待适配验证。
 - 每个素材可导出一条选定音轨，默认使用第一条。不支持同时保留多条音轨、字幕或附件。视频轨道菜单仅切换预览，导出仍使用第一条视频轨道。
 - 工程格式 v3 兼容读取 v1/v2；旧版本应用不能读取 v3 工程。
 - 高速剪切、混合拼接和 B 帧修复均有素材与格式边界，不保证所有输入均可无损处理。
-- 当前为测试发行版，尚未完成 Developer ID 签名与 Apple 公证。
+- 当前 Mac 发行采用免费 ad-hoc 签名，未做 Developer ID 签名与 Apple 公证。
 
 欢迎通过 Issues 提供复现步骤、系统版本、脱敏后的媒体参数及错误信息。请勿公开提交私人视频、密钥或包含个人路径的完整工程/日志。
 

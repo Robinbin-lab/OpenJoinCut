@@ -7,6 +7,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 expected = {
+    "timing-short-aac.mp4": (4.023, 120),
     "smart-cut-ui.mp4": (6.4, 192),
     "project-restored-cut.mov": (1.6, 40),
     "timing-repaired.mp4": (4.032, 120),

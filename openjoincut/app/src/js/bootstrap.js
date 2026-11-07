@@ -65,6 +65,8 @@ function schedulePreviewResize() {
 new ResizeObserver(schedulePreviewResize).observe($("stage"));
 
 (async () => {
+  appInfo=await invoke("app_info");
+  $("appVersion").textContent=`${appInfo.version} · ${isMac?"Mac":"Windows"}`;
   try {
     const hw = await invoke("hw_info");
     hwInfo = hw;

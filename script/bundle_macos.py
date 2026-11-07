@@ -2,6 +2,7 @@
 """Bundle a built .app and its Mach-O dependency closure. Never modifies Homebrew."""
 import argparse, hashlib, json, os, plistlib, re, shutil, subprocess
 from pathlib import Path
+from release_meta import load as release_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = ("/System/Library/", "/usr/lib/")
@@ -80,12 +81,16 @@ def bundle(app, prefix, overrides=None):
             if p.startswith("/") and not p.startswith(SYSTEM): run("install_name_tool", "-delete_rpath", p, target)
     link = frameworks / "libmpv.dylib"
     if not link.exists(): link.symlink_to((prefix / "lib/libmpv.dylib").resolve().name)
+    release = release_metadata()
+    versions.append(release["minimum_macos"])
     minimum = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
+    if minimum != release["minimum_macos"]:
+        raise RuntimeError(f"Dependency requires macOS {minimum}; release declares {release['minimum_macos']}")
     info = contents / "Info.plist"
     data = plistlib.loads(info.read_bytes()); data["LSMinimumSystemVersion"] = minimum
-    data["CFBundleVersion"] = "7"; data["CFBundleName"] = data["CFBundleDisplayName"] = "OpenJoinCut"
+    data["CFBundleVersion"] = str(release["build"]); data["CFBundleName"] = data["CFBundleDisplayName"] = release["product"]
     info.write_bytes(plistlib.dumps(data))
-    manifest = {"product":"OpenJoinCut", "release":"0.2.0-beta.4", "architecture":"arm64", "minimum_macos":minimum,
+    manifest = {"product":release["product"], "release":release["version"], "architecture":release["macos_arch"], "minimum_macos":minimum,
                 "libraries":sorted(p.name for p in frameworks.iterdir()), "components":[]}
     license_root = contents / "Resources/Licenses"; license_root.mkdir(parents=True, exist_ok=True)
     for name, cellar in sorted(formulas.items()):

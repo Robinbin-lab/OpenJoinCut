@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 
 const EMPTY_SLOTS = 15;
 let files = [], sel = -1, busy = false, hwInfo = null, mediaImporting = 0;
+let appInfo = {product:"OpenJoinCut",version:"",build:0,channel:""};
 let presets = [], curPreset = "";
 let currentPath = "", previewReady = false, previewDuration = 0, seekDragging = false;
 /** 当前是否正在播放（卡片上的 ▶/❚❚ 用） */
