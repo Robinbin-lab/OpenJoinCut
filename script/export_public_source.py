@@ -35,7 +35,9 @@ for file in ['env.sh','release_env.sh','build_and_run.sh','test_macos.sh','valid
     copy('script/'+file)
 if (ROOT/'docs/screenshots').is_dir():
     copy('docs/screenshots')
-for file in (ROOT/'distribution'/name for name in ('README.md','README.en.md','INSTALL.md','BUILD.md','RELEASE_NOTES.md') if (ROOT/'distribution'/name).is_file()):
+public_documents = ('README.md', 'README.en.md', 'INSTALL.md', 'BUILD.md', 'RELEASE_NOTES.md')
+for file in (ROOT/'distribution'/name for name in public_documents):
+    if not file.is_file():raise SystemExit('Missing public product document: '+file.name)
     copy('distribution/'+file.name)
     copy('distribution/'+file.name,file.name if file.name.startswith('README') else 'docs/'+file.name)
 (dest/'.gitignore').write_text('.DS_Store\n/openjoincut/target/\n/openjoincut/app/src-tauri/gen/\n/.tools/\n/artifacts/\n/dist/\n/release/\n/publish/\n__pycache__/\n*.pyc\n')
