@@ -1,13 +1,13 @@
 /* Application settings edit a draft; only OK persists or applies preview changes. */
 let appPreferences=null, preferencesDraft=null, preferencesSaving=false, preferencesLoadError="";
 let fastFallbackReason="";
-const preferenceExportFields={prefMode:"mode",prefFormat:"format",prefCodec:"codec",prefEncoder:"hw",
+const preferenceExportFields={prefEncodingScheme:"encoding_profile",prefMode:"mode",prefFormat:"format",prefRepairPolicy:"repair_policy",prefCodec:"codec",prefEncoder:"hw",
   prefWidth:"width",prefHeight:"height",prefFps:"fps",prefSpeed:"speed",prefQuality:"quality",
   prefBitrate:"bitrate_kbps",prefAudio:"audio_bitrate_kbps",prefThreads:"threads"};
 const numericPreferenceFields=new Set(["width","height","fps","speed","quality","bitrate_kbps","audio_bitrate_kbps","threads"]);
 function defaultExportSettings(settings) {
   const e=projectClone(settings);
-  e.repair_bframes=false;
+  e.repair_bframes=false;e.baseline_index=null;
   if(e.mode==="hybrid")e.mode="auto";
   Object.assign(e.output,{name:"",custom_name:false,auto_stem:""});
   return e;
@@ -34,7 +34,7 @@ function selectPreferencesTab(name,focus=false) {
 }
 function paintPreferencesDraft() {
   const p=preferencesDraft,e=p.export;
-  for(const [id,key] of Object.entries(preferenceExportFields))$(id).value=e[key]??"";
+  for(const [id,key] of Object.entries(preferenceExportFields))$(id).value=key==="encoding_profile"?(e[key]||"h264"):(e[key]??"");
   for(const [id,value] of Object.entries({prefOverwrite:p.confirm_overwrite,prefHardware:p.hardware_decode,
     prefDeinterlace:p.deinterlace,prefFastUnavailable:p.warn_fast_unavailable,prefKeyframe:p.warn_keyframe_cut,
     prefBeep:e.after_beep,prefOpenFolder:e.after_open,prefSourceFolder:!e.output.custom_folder,

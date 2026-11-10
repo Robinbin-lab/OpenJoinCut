@@ -8,7 +8,7 @@
 
 ## 安装
 
-1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.2.0-macos-arm64.dmg`。
+1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.2.5-macos-arm64.dmg`。
 2. 可使用 `shasum -a 256 文件名` 与同一 Release 的 `SHA256SUMS.txt` 核对完整性。
    校验和用于核对下载完整性，不能替代 Apple 开发者身份签名。
 3. 打开 DMG，把 `OpenJoinCut.app` 拖入 Applications。
@@ -30,6 +30,6 @@
 
 ## 已知限制
 
-本次是在 macOS 27.0.1 上完成测试，并通过禁止 Homebrew 读取的运行隔离验证；
+本次是在 macOS 27.2 上完成测试，并通过禁止 Homebrew 读取的运行隔离验证；
 尚未在另一台全新 Mac 上验证。精确高速剪切、其他编码异常修复和跨平台发行仍有支持边界。
 发现问题时，请提供操作步骤、脱敏后的编码参数及日志，避免上传私人视频或完整个人路径。

@@ -126,6 +126,7 @@ struct PlanDto {
     fast_available: bool,
     fast_reason: Option<String>,
     audio: String,
+    audio_compatibility:bool,
     encoder: String,
     width: u32,
     height: u32,
@@ -157,6 +158,7 @@ struct MergeSummaryDto {
 
 #[derive(Deserialize, Default)]
 struct TargetReq {
+    base_index: Option<usize>,
     width: Option<u32>,
     height: Option<u32>,
     fps: Option<f64>,
@@ -166,11 +168,15 @@ struct TargetReq {
 #[derive(Deserialize)]
 struct MergeRequest {
     #[serde(default)]
+    encoding_profile: String,
+    #[serde(default)]
     sources: Vec<probe::SourceOptions>,
     #[serde(default)]
     picture: openjoincut_engine::picture::Picture,
     #[serde(default)]
     repair_bframes: bool,
+    #[serde(default)]
+    repair_policy: openjoincut_engine::RepairPolicy,
     paths: Vec<String>,
     output: String,
     mode: String,
@@ -259,6 +265,7 @@ fn hardware_cached(state: &AppState, ffmpeg: &str, forced: Option<&str>) -> hw::
 
 fn to_override(t: Option<&TargetReq>) -> Option<TargetOverride> {
     t.map(|t| TargetOverride {
+        base_index: t.base_index,
         width: t.width,
         height: t.height,
         fps: t.fps,
@@ -334,6 +341,9 @@ async fn plan_preview(
     tone_map: Option<bool>,
     ext: Option<String>,
     hw: Option<String>,
+    encoding_profile:Option<String>,
+    repair_bframes:Option<bool>,
+    repair_policy:Option<openjoincut_engine::RepairPolicy>,
 ) -> Result<PlanDto, String> {
     if paths.is_empty() {
         return Err("没有输入文件".into());
@@ -360,15 +370,18 @@ async fn plan_preview(
         else { plan::fast_mode_reason(&inputs, ov.as_ref(), speed, tone_map, ext) };
     // 截取/分割的智能模式保留帧精确边界，实际使用编码模式。
     let smart_mode = if timeline { plan::Mode::Encode } else { plan::Mode::Auto };
-    let smart = openjoincut_engine::picture::export_plan(&inputs, smart_mode, &hardware, ov.as_ref(), speed, tone_map, ext, &picture)?;
+    let repair=repair_bframes.unwrap_or(false)&&!timeline;let policy=repair_policy.unwrap_or_default();
+    let smart = openjoincut_engine::picture::compatibility_plan(&inputs, smart_mode, &hardware, ov.as_ref(), speed, tone_map, ext, &picture,repair,policy)?;
     let mode = parse_mode(&mode);
     let p = if mode == plan::Mode::Auto || (mode == plan::Mode::Copy && fast_reason.is_some()) {
         smart.clone()
     } else {
-        openjoincut_engine::picture::export_plan(&inputs, mode, &hardware, ov.as_ref(), speed, tone_map, ext, &picture)?
+        openjoincut_engine::picture::compatibility_plan(&inputs, mode, &hardware, ov.as_ref(), speed, tone_map, ext, &picture,repair,policy)?
     };
+    openjoincut_engine::command::validate_profile(&inputs,&p.target,encoding_profile.as_deref().unwrap_or(""))?;
     let copying = p.strategy == plan::Strategy::CopyConcat;
-    let audio = if inputs.iter().all(|i|i.audio.is_none()) { "无音频".into() } else if copying {
+    let audio_compatibility=copying&&repair&&policy!=openjoincut_engine::RepairPolicy::Lossless&&plan::copy_stream_reason(&inputs,ext).is_some();
+    let audio = if inputs.iter().all(|i|i.audio.is_none()) { "无音频".into() } else if audio_compatibility {"AAC · 2Ch · 48 KHz（必要时兼容编码）".into()}else if copying {
         inputs[0].audio.as_ref().map(|a| format!("{} · {}Ch · {} KHz · 原样拷贝", a.codec, a.channels, a.sample_rate / 1000))
             .unwrap_or_else(|| "无音频".into())
     } else { "AAC · 2Ch · 48 KHz（需要时补静音）".into() };
@@ -389,6 +402,7 @@ async fn plan_preview(
         fast_available: fast_reason.is_none(),
         fast_reason,
         audio,
+        audio_compatibility,
         encoder: if copying { format!("{} · 原样拷贝", inputs[0].video.codec.to_uppercase()) } else { p.target.encoder.clone() },
         width: if copying { inputs[0].video.width } else { p.target.video.width },
         height: if copying { inputs[0].video.height } else { p.target.video.height },
@@ -416,8 +430,11 @@ async fn start_merge(
     let opts = MergeOptions {
         sources: req.sources,
         repair_bframes: req.repair_bframes,
+        repair_policy: req.repair_policy,
+        stage:Some(openjoincut_engine::StageCallback::new({let app=app.clone();move |stage|{let _=app.emit("merge-stage",stage);}})),
         mode: parse_mode(&req.mode),
         encode: EncodeOptions {
+            encoding_profile: req.encoding_profile.clone(),
             picture: req.picture.clone(),
             quality: req.quality,
             bitrate_kbps: req.bitrate_kbps,
@@ -820,6 +837,7 @@ async fn cut_segments(
         mode_copy: req.mode_copy,
         snap_keyframes: req.snap,
         encode: EncodeOptions {
+            encoding_profile: String::new(),
             picture: Default::default(),
             quality: req.quality,
             bitrate_kbps: req.bitrate_kbps,
@@ -917,6 +935,8 @@ struct TimelineItemReq {
 #[derive(Deserialize)]
 struct TimelineRequest {
     #[serde(default)]
+    encoding_profile: String,
+    #[serde(default)]
     exact_fast:bool,
     #[serde(default)]
     source: probe::SourceOptions,
@@ -1007,6 +1027,7 @@ async fn render_timeline(
         exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
+            encoding_profile: req.encoding_profile.clone(),
             picture: req.picture.clone(),
             quality: req.quality,
             bitrate_kbps: req.bitrate_kbps,
@@ -1137,6 +1158,7 @@ async fn preview_set_visible(state: State<'_, AppState>, visible: bool) -> Resul
 
 mod menu;
 mod lifecycle;
+mod window_size;
 
 #[tauri::command]
 fn app_info() -> Result<serde_json::Value, String> {
@@ -1148,8 +1170,9 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
-        .setup(|app| { menu::install(app)?; lifecycle::install(app)?; Ok(()) })
+        .setup(|app| { menu::install(app)?; lifecycle::install(app)?; window_size::install(app); Ok(()) })
         .on_window_event(|window, event| {
+            window_size::event(window,event);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state=window.state::<AppState>();
                 if state.project_guard.load(std::sync::atomic::Ordering::SeqCst) && !state.project_exit_confirmed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1224,12 +1247,15 @@ fn main() {
             #[cfg(feature = "qa")]
             qa::qa_native_snapshot,
             #[cfg(feature = "qa")]
-            qa::qa_resize
+            qa::qa_resize,
+            #[cfg(feature = "qa")]
+            qa::qa_move
         ])
         .build(tauri::generate_context!())
         .expect("OpenJoinCut 启动失败")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                window_size::flush(app);
                 let state = app.state::<AppState>();
                 if state.project_guard.load(std::sync::atomic::Ordering::SeqCst) && !state.project_exit_confirmed.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_exit(); let _ = app.emit("project-close-request", ()); return;

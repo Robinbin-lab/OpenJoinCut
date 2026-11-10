@@ -10,9 +10,16 @@ fn root() -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
-pub(crate) fn qa_config() -> Result<Value, String> {
+pub(crate) fn qa_config(app:tauri::AppHandle) -> Result<Value, String> {
     let root = root()?;
-    Ok(json!({"root": root, "ffmpeg": crate::ffmpeg_bin(), "version": env!("CARGO_PKG_VERSION")}))
+    let w=app.get_webview_window("main").ok_or("main window missing")?;
+    let p=w.outer_position().map_err(|e|e.to_string())?;let scale=w.scale_factor().map_err(|e|e.to_string())?;
+    let size=w.inner_size().map_err(|e|e.to_string())?.to_logical::<f64>(scale);
+    let screen=w.current_monitor().map_err(|e|e.to_string())?.map(|m|{let a=m.work_area();json!({"x":a.position.x,"y":a.position.y,"width":a.size.width,"height":a.size.height,"scale":m.scale_factor()})});
+    Ok(json!({"root": root, "ffmpeg": crate::ffmpeg_bin(), "version": env!("CARGO_PKG_VERSION"),
+        "window_size_only":std::env::var_os("OPENJOINCUT_WINDOW_SIZE_QA").is_some(),
+        "window_position_only":std::env::var_os("OPENJOINCUT_WINDOW_POSITION_QA").is_some(),
+        "geometry":{"x":p.x,"y":p.y,"width":size.width,"height":size.height,"screen":screen}}))
 }
 
 fn output(name: &str) -> Result<std::path::PathBuf, String> {
@@ -46,6 +53,12 @@ pub(crate) async fn qa_native_snapshot(state: State<'_, AppState>, name: String)
 pub(crate) async fn qa_resize(app: tauri::AppHandle, width: f64, height: f64) -> Result<(), String> {
     app.get_webview_window("main").ok_or("window missing")?
         .set_size(tauri::LogicalSize::new(width, height)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn qa_move(app:tauri::AppHandle,x:i32,y:i32)->Result<(),String>{
+    app.get_webview_window("main").ok_or("window missing")?
+        .set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())
 }
 
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {

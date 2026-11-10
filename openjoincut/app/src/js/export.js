@@ -1,6 +1,11 @@
 /* ================= 规划 ================= */
 let exportPlan = null, planGeneration = 0, planPending = false;
 let jobPhase = "settings", jobPercent = 0, jobTimer = null, jobCancelling = false;
+let jobStageKey="";
+const jobStages={preflight:"正在检查素材与输出设置…",timeline_check:"正在完整检查音视频时间轴…",audio_check:"正在核验音轨完整解码…",
+  lossless_compatibility:"正在无损兼容处理，保留音轨原始时间轴…",video_order:"正在恢复视频显示顺序…",
+  audio_encode:"正在兼容编码音频，视频保持原样…",video_encode:"正在按输出设置编码…",segment:"正在处理各段素材…",
+  joining:"正在合并文件与整理 MP4 索引…",finalize:"正在完成文件写入与提交…"};
 const strategyLabel = s => ({"smart-cut":"精确高速（验证后执行）", "copy-concat":"高速模式", "hybrid":"混合处理", "encode-concat":"编码模式"}[s] || "分析中");
 const videoDescription = (plan, encoder = plan.encoder) => `${encoder} · ${plan.width}×${plan.height} · ${plan.fps.toFixed(3)}fps · ${plan.pix_fmt}`;
 function paintMode() {
@@ -14,12 +19,15 @@ function paintMode() {
 }
 function targetReq() {
   const w = numOrNull($("tw").value), h = numOrNull($("th").value), f = numOrNull($("tfps").value);
-  const codec = $("qCodec").value || null;
-  if (w === null && h === null && f === null && !codec) return null;
-  return { width: w, height: h, fps: f, codec };
+  const codec = effectiveCodec() || null;
+  const base_index=baselinePath?files.findIndex(f=>f.path===baselinePath):null;
+  if (w === null && h === null && f === null && !codec && base_index===null) return null;
+  return { width: w, height: h, fps: f, codec,base_index:base_index>=0?base_index:null };
 }
 async function refreshPlan() {
   if (busy) return exportPlan;
+  rebuildBaseline();paintEncodingScheme();
+  $("schemeError").classList.add("hide");
   const generation = ++planGeneration;
   exportPlan = null;
   planPending = true;
@@ -41,7 +49,8 @@ async function refreshPlan() {
     const plan = await invoke("plan_preview", {
       paths: files.map(f => f.path), sources:files.map(sourceOptions), mode: $("mode").value, target: targetReq(),
       operation: appMode, picture, speed: currentSpeed(), toneMap: appMode === "join" && $("toneMap").checked,
-      ext: outExt(), hw: $("hw").value,
+      ext: outExt(), hw: activeHardware(),encodingProfile:activeEncodingProfile(),
+      repairBframes:$("repairBframes").checked,repairPolicy:$("repairPolicy").value,
     });
     if (generation !== planGeneration || busy) return null;
     if (!plan.fast_available && $("mode").value === "copy") {fastFallbackReason=plan.fast_reason || "素材或输出设置不兼容";$("mode").value = "auto";}
@@ -54,7 +63,7 @@ async function refreshPlan() {
     $("mFast").classList.toggle("available", plan.fast_available);
     $("mFast").title = plan.fast_reason || "可直接拷贝视频和音频，无需重新编码";
     $("fastState").textContent = plan.fast_available ? "可用 · 无损拷贝" : "不可用";
-    $("smartState").textContent = `使用${strategyLabel(plan.smart_strategy)}`;
+    $("smartState").textContent = plan.audio_compatibility ? "使用视频高速 / 音频兼容" : `使用${strategyLabel(plan.smart_strategy)}`;
     const m = $("mode").value;
     const precise = appMode !== "join";
     let hint = m === "copy"
@@ -62,16 +71,20 @@ async function refreshPlan() {
       : m === "encode" ? "编码模式：全部重新编码，应用输出参数并保留精确切点。"
       : `智能模式 → ${strategyLabel(plan.strategy)}。` + (precise ? "为保留精确切点，截取与分割使用编码模式。" : plan.strategy === "hybrid" ? "仅处理不一致的素材，其余素材直接拷贝。" : plan.strategy === "copy-concat" ? "规格一致，直接无损拷贝。" : "按输出设置重新编码。");
     if(wantsExactFast())hint="精确高速：先验证素材，首尾 GOP 编码、中间 GOP 原样拷贝。未通过验证时自动使用帧精确编码。";
+    if(plan.audio_compatibility)hint="智能兼容：视频优先原样保留；已允许在需要时编码音轨。最终处理方式会在结果页说明。";
     if (!plan.fast_available) hint += ` 高速不可用：${plan.fast_reason}`;
     $("modeHint").textContent = hint;
     plan.files.forEach((pf, i) => { if (files[i]) files[i].action = pf.action; });
     $("vidInfo").textContent = videoDescription(plan, wantsExactFast() ? "H.264 · 中间拷贝 / 边界 libx264（待验证）" : plan.encoder);
     $("audInfo").textContent = plan.audio;
     $("encodingSummary").title=pictureLabel();
-    $("encodingSummary").textContent = plan.strategy === "copy-concat" ? "原样拷贝 · 无需重编码" : `${plan.width}×${plan.height} · ${plan.fps.toFixed(2)} fps · ${currentSpeed()}×`;
+    const compatibleAllowed=appMode==="join"&&$("repairBframes").checked&&$("repairPolicy").value!=="lossless";
+    $("encodingSummary").textContent = plan.audio_compatibility ? "视频原样保留 · 音频按需兼容" : plan.strategy === "copy-concat" ? compatibleAllowed ? "优先无损 · 已允许兼容编码" : "原样拷贝 · 无需重编码" : `${plan.width}×${plan.height} · ${plan.fps.toFixed(2)} fps · ${currentSpeed()}×`;
 
-    $("quality").disabled = $("abitrate").disabled = plan.strategy === "copy-concat";
+    $("quality").disabled = plan.strategy === "copy-concat"&&!(compatibleAllowed&&$("repairPolicy").value==="full");
+    $("abitrate").disabled = plan.strategy === "copy-concat"&&!compatibleAllowed;
     $("toneMap").disabled = !hwInfo?.tone_map_available || appMode !== "join";
+    paintEncodingScheme();paintProcessingPlan(plan);
     if (appMode === "split") await refreshSplitPreview();
     if (generation !== planGeneration) return null;
     setStatus(`${strategyLabel(plan.strategy)} · ${files.length} 个素材 · ${plan.width}×${plan.height}@${plan.fps.toFixed(2)}fps`);
@@ -81,6 +94,8 @@ async function refreshPlan() {
       $("fastState").textContent = "分析失败";
       $("smartState").textContent = "分析失败";
       $("modeHint").textContent = `无法分析视频：${e}`;
+      $("schemeError").textContent=String(e);$("schemeError").classList.remove("hide");
+      $("processingSummary").textContent="请调整设置后再开始";
       setStatus(`规划失败: ${e}`, "err");
     }
     return null;
@@ -157,7 +172,7 @@ async function startExport() {
         by: $("splitBy").value,
         value: splitValueNum(),
         ext: outExt(), output: out,
-        hw: $("hw").value,
+        hw: activeHardware(),encoding_profile:activeEncodingProfile(),
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value), threads: numOrNull($("threads").value),
         mode: $("mode").value, force_encode: plan.strategy !== "copy-concat",
@@ -169,7 +184,7 @@ async function startExport() {
       const items = segments.map(s => ({ file: f.path, start: s.start, end: s.end }));
       jobTotalDur = items.reduce((a, it) => a + (it.end - it.start), 0) / currentSpeed();
       res = await invoke("render_timeline", { req: {
-        items, source:sourceOptions(f), exact_fast:wantsExactFast(), output: out, hw: $("hw").value,
+        items, source:sourceOptions(f), exact_fast:wantsExactFast(), output: out, hw: activeHardware(),encoding_profile:activeEncodingProfile(),
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value), threads: numOrNull($("threads").value),
         // 高速模式 = 关键帧对齐拷贝（快，但边界会吸附）；编码模式 = 帧精确（慢）
@@ -180,11 +195,12 @@ async function startExport() {
       jobTotalDur = files.reduce((a, f) => a + (f.duration||0), 0) / currentSpeed();
       res = await invoke("start_merge", { req: {
         repair_bframes: $("repairBframes").checked,
+        repair_policy: $("repairPolicy").value,
         paths: files.map(f => f.path), sources:files.map(sourceOptions), output: out, mode: $("mode").value,
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value),
         gpu_decode: $("gpuDecode").checked, tone_map: $("toneMap").checked,
-        hw: $("hw").value, threads: numOrNull($("threads").value),
+        hw: activeHardware(),encoding_profile:activeEncodingProfile(), threads: numOrNull($("threads").value),
         speed: currentSpeed(), picture, target: targetReq(),
       }});
     }
@@ -253,7 +269,7 @@ async function cancelExport() {
   }
 }
 function beginJobDialog(plan, out) {
-  jobPhase = "running"; jobPercent = 0; jobCancelling = false;
+  jobPhase = "running"; jobPercent = 0; jobCancelling = false;jobStageKey="";
   $("dialogTitle").textContent = "处理进度";
   $("settingsStep").classList.remove("current"); $("progressStep").classList.add("current");
   $("exportProgress").dataset.phase = "running";
@@ -262,9 +278,10 @@ function beginJobDialog(plan, out) {
   $("exportSettings").classList.add("hide"); $("settingsFoot").classList.add("hide");
   $("exportProgress").classList.remove("hide"); $("jobFoot").classList.remove("hide");
   $("jobTitle").textContent = "正在处理视频";
-  $("jobMode").textContent = ($("mode").value === "auto" ? "智能 → " : "") + strategyLabel(plan.strategy);
+  $("jobMode").textContent = ($("mode").value === "auto" ? "智能 → " : "") + (plan.audio_compatibility?"视频高速 / 音频兼容":strategyLabel(plan.strategy));
   $("jobTask").textContent = `${{join:"视频拼接",cut:"视频截取",split:"视频分割"}[appMode]} · ${files.length} 个素材` + (appMode === "cut" ? ` · ${segments.length} 个片段` : appMode === "split" ? ` · ${splitParts.length} 个输出文件` : "") + ` · ${currentSpeed()}×`;
   $("jobVideo").textContent = $("vidInfo").textContent;
+  if(activeEncodingProfile()==="balanced-hevc")$("jobTask").textContent+=" · 均衡 H.265 硬件";
   $("jobAudio").textContent = $("audInfo").textContent;
   if (appMode === "join" && $("repairBframes").checked) $("jobTask").textContent += " · 修复 B 帧时间戳";
   $("jobOutput").textContent = out.split(/[\\/]/).pop(); $("jobOutput").title = out;
@@ -291,9 +308,9 @@ function updateJobProgress(value) {
   $("jobMeter").firstElementChild.style.width = `${jobPercent}%`;
   $("jobMeter").setAttribute("aria-valuenow", jobPercent);
   $("jobPercent").textContent = `${jobPercent}%`;
-  if (!jobCancelling) $("jobStage").textContent = Number(value) >= 100 ? "正在完成文件写入…" : jobPercent ? "正在处理视频…" : "正在准备…";
+  if (!jobCancelling) $("jobStage").textContent = jobStages[jobStageKey] || (Number(value) >= 100 ? "正在完成文件写入…" : jobPercent ? "正在处理视频…" : "正在准备…");
   $("jobElapsed").textContent = fmtDur(elapsed);
-  $("jobRemaining").textContent = remaining === null ? "计算中…" : fmtDur(remaining);
+  $("jobRemaining").textContent = remaining === null || ["preflight","timeline_check","audio_check","joining","finalize"].includes(jobStageKey) ? "计算中…" : fmtDur(remaining);
   $("jobRate").textContent = speed ? `${speed.toFixed(2)}×` : "—";
 }
 function finishJobDialog(phase, message, res = null) {
@@ -304,10 +321,16 @@ function finishJobDialog(phase, message, res = null) {
   $("jobTitle").textContent = {done:"处理完成",cancelled:"已取消",error:"处理失败"}[phase];
   $("jobStage").textContent = phase === "done" ? `已生成 ${res.outputs?.length || 1} 个文件 · ${fmtSize(res.output_bytes)}` : phase === "cancelled" ? "任务已停止" : "请检查原因后重试";
   const d = res?.diagnostics;
+  if(phase==="done"&&(d?.audio_encoded||d?.audio_encoded_files)&&!d.video_encoded){
+    $("jobMode").textContent="视频高速 / 音频兼容";
+    $("jobAudio").textContent=`AAC · 2Ch · 48 KHz · 音频兼容编码 · ${Number($("abitrate").value)||192} Kbps`;
+  }
   if (phase === "done" && d?.route === "direct-remux") {
     message += `\n直接拼接 · 未重新编码 · 保留 ${d.chapters} 个章节`;
   }
-  if (phase === "done" && d?.repaired_timestamp_files) message += `\n已修复 ${d.repaired_timestamp_files} 段素材的 B 帧时间戳` + (d.requires_encoding ? " · 已按输出设置重新编码" : " · 修复无需重新编码");
+  if (phase === "done" && d?.repaired_timestamp_files) message += `\n已修复 ${d.repaired_timestamp_files} 段素材的 B 帧时间戳` + (d.requires_encoding ? d.audio_encoded&&!d.video_encoded ? " · 仅音频兼容编码" : " · 已按输出设置重新编码" : " · 修复无需重新编码");
+  if(phase==="done"&&d?.audio_timeline_preserved)message+="\n音轨原始时间关系已保留"+(d.extended_audio_packets?` · 保留 ${d.extended_audio_packets} 个延长音频包`:"");
+  if(phase==="done"&&(d?.audio_encoded||d?.audio_encoded_files))message+="\n已使用音频兼容编码"+(d.video_encoded?" · 视频已按设置编码":" · 视频压缩数据原样保留");
   if (phase === "done" && d?.detected_timestamp_files > (d?.repaired_timestamp_files || 0)) message += "\n未勾选修复：已保留原始时间戳关系，播放器卡顿可能仍然存在。";
   $("jobMessage").textContent = message;
   $("jobMessage").style.color = phase === "error" ? "#f0a7a7" : "";
@@ -342,5 +365,6 @@ listen("merge-progress", (e) => {
   if (!busy || jobPhase !== "running") return;
   updateJobProgress(e.payload);
 });
+listen("merge-stage",e=>{if(busy&&jobPhase==="running"&&appMode==="join"){jobStageKey=e.payload;updateJobProgress(jobPercent);}});
 function wantsExactFast(){return appMode!=="join" && $("mode").value==="auto" && $("exactFast").checked;}
 $("exactFast").onchange=()=>{refreshPlan();updateProjectState();};

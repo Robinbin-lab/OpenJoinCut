@@ -23,6 +23,7 @@ pub mod proc;
 pub mod split;
 pub mod timeline;
 pub mod exact_cut;
+mod compatibility;
 mod workdir;
 mod output;
 
@@ -38,6 +39,13 @@ pub use timeline::{render_timeline, ItemAction, TimelineItem, TimelineOptions, T
 pub use hw::Hardware;
 pub use plan::{FileAction, Mode, Plan, Strategy, TargetOverride};
 pub use probe::MediaInfo;
+pub use compatibility::RepairPolicy;
+
+#[derive(Clone)]
+pub struct StageCallback(std::sync::Arc<dyn Fn(&'static str)+Send+Sync>);
+impl std::fmt::Debug for StageCallback{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("StageCallback")}}
+impl StageCallback{pub fn new(f:impl Fn(&'static str)+Send+Sync+'static)->Self{Self(std::sync::Arc::new(f))}}
+fn stage(options:&MergeOptions,key:&'static str){if let Some(f)=&options.stage{(f.0)(key);}}
 pub use split::{compute_parts, part_path, split_file, Part, SplitBy, SplitOptions, SplitResult};
 
 #[derive(Debug)]
@@ -46,6 +54,8 @@ pub enum MergeError {
     Spawn(String),
     Ffmpeg { stage: String, code: Option<i32>, stderr: String },
     Io(String),
+    /// Media compatibility failures are distinct from filesystem failures.
+    Compatibility { kind: String, message: String },
     NoInputs,
     /// 调用方通过 [`CancelToken`] 主动取消
     Cancelled,
@@ -64,6 +74,11 @@ impl std::fmt::Display for MergeError {
                 write!(f, "{stage} 失败（{code}）\n{}", tail(stderr, 3000))
             }
             MergeError::Io(e) => write!(f, "IO 错误: {e}"),
+            MergeError::Compatibility { kind, message } => {
+                write!(f, "兼容检查未通过（{kind}）：{message}")?;
+                if kind=="audio_timing"{write!(f,"\n当前组合不能无损保留音轨边界。可返回设置，选择“必要时仅编码音频”后重试；视频优先原样保留。")?;}
+                Ok(())
+            },
             MergeError::NoInputs => write!(f, "至少需要一个输入文件"),
             MergeError::Cancelled => write!(f, "已取消"),
         }
@@ -119,6 +134,9 @@ pub struct MergeOptions {
     pub sources: Vec<probe::SourceOptions>,
     /// Explicit opt-in for the supported H.264 PTS repair. Default is false.
     pub repair_bframes: bool,
+    /// Never re-encode audio implicitly in a lossless export.
+    pub repair_policy: RepairPolicy,
+    pub stage: Option<StageCallback>,
     pub mode: Mode,
     pub encode: EncodeOptions,
     /// 传给 None 表示自动探测
@@ -252,6 +270,7 @@ where
     }
     output::protect_inputs(output, files.iter().map(String::as_str))?;
     let started = std::time::Instant::now();
+    stage(options,"preflight");
 
     let ffprobe = options
         .ffprobe
@@ -272,67 +291,140 @@ where
         .unwrap_or_else(|| hw::detect(ffmpeg));
 
     let ext = std::path::Path::new(output).extension().and_then(|e| e.to_str()).unwrap_or("mp4");
-    let plan = picture::export_plan(
+    let plan = picture::compatibility_plan(
         &inputs,
         options.mode,
         &hardware,
         options.target_override.as_ref(),
-        options.encode.speed, options.encode.tone_map, ext, &options.encode.picture,
-    ).map_err(MergeError::Io)?;
+        options.encode.speed, options.encode.tone_map, ext, &options.encode.picture,options.repair_bframes,options.repair_policy,
+    ).map_err(|message|MergeError::Compatibility{kind:if message.contains("音频"){"audio_encoding_required"}else{"output_settings"}.into(),message})?;
+    command::validate_profile(&inputs,&plan.target,&options.encode.encoding_profile).map_err(MergeError::Io)?;
     let total: f64 = inputs.iter().map(|i| i.duration).sum::<f64>()
         / command::normalize_speed(options.encode.speed);
     let cancel = options.cancel.clone();
-
+    let destination=output.to_owned();
+    let staged=output::StagedOutput::new(output)?;
+    let staged_path=staged.path();let output=staged_path.as_str();
     let work = workdir::create(options.work_dir.as_deref(), "smartmerge")?;
 
     let mut diagnostics = None;
+    let mut executed_strategy=plan.strategy;
     let result = (|| -> Result<Vec<String>, MergeError> {
         let mut transcoded: Vec<String> = Vec::new();
 
         let mut execution_plan = plan.clone();
         let mut prepared = 0usize;
+        let mut encoded_audio = 0usize;
+        let mut extended_audio_packets=0u64;
+        // Prepare every affected clip on its own original clock. In particular,
+        // multi-file repairs must not fall back to the old audio-driven video
+        // stretching path, and each clip's priming metadata remains independent.
+        let prepass = options.repair_bframes && (plan.strategy != Strategy::CopyConcat || inputs.len()>1);
         // Encoding does not by itself recover the lost presentation order. Repair
         // affected inputs first, then apply the user's encoding/output settings.
-        if options.repair_bframes && plan.strategy != Strategy::CopyConcat {
+        if prepass {
             for (idx, input) in inputs.iter().enumerate() {
                 let report = bframes::inspect_audio(&input.file,input.audio_native_index()).map_err(MergeError::Io)?;
                 if report.anomaly && report.status != "repairable" {
                     return Err(MergeError::Io("检测到当前规则无法安全修复的时间戳异常；请取消修复或更换素材".into()));
                 }
                 if report.status != "repairable" { continue; }
-                let fixed = work.join(format!("timing_{idx}.mp4")).to_string_lossy().into_owned();
-                let d = direct_concat::native(std::slice::from_ref(input), &fixed, true, cancel.as_ref(),
-                    &mut |p| on_progress(0.2 * (idx as f64 + p) / inputs.len() as f64))?
-                    .ok_or_else(|| MergeError::Io("当前素材无法无损修复；未开始转码".into()))?;
+                let prepared_ext=if plan.strategy==Strategy::CopyConcat{ext}else{"mov"};
+                let fixed = work.join(format!("timing_{idx}.{prepared_ext}")).to_string_lossy().into_owned();
+                let d = compatibility::repair(ffmpeg,input,&fixed,&work,options,
+                    &mut |p| on_progress(0.2 * (idx as f64 + p) / inputs.len() as f64))?;
                 if d["repaired_timestamp_files"].as_u64() != Some(1) {
                     return Err(MergeError::Io("素材检测结果已变化，请重新检测".into()));
                 }
                 execution_plan.inputs[idx] = probe::probe(&ffprobe, &fixed).map_err(MergeError::Probe)?;
                 execution_plan.inputs[idx].picture_override=input.picture_override.clone();
+                encoded_audio += usize::from(d["audio_encoded"].as_bool()==Some(true));
+                extended_audio_packets+=d["extended_audio_packets"].as_u64().unwrap_or(0);
                 prepared += 1;
             }
             diagnostics = Some(serde_json::json!({"route":"repair-then-process", "repaired_timestamp_files":prepared,
-                "detected_timestamp_files":prepared, "requires_encoding":true}));
+                "detected_timestamp_files":prepared, "requires_encoding":plan.strategy != Strategy::CopyConcat,
+                "audio_encoded_files":encoded_audio,"video_encoded":plan.strategy==Strategy::EncodeConcat}));
         }
-        let prepass = options.repair_bframes && plan.strategy != Strategy::CopyConcat;
         let mut progress = |p: f64| on_progress(if prepass { 0.2 + 0.8 * p } else { p });
         match plan.strategy {
             Strategy::EncodeConcat => {
+                stage(options,"video_encode");
                 let args = command::build_encode_concat(&execution_plan, output, &options.encode);
                 run_ffmpeg(ffmpeg, &args, "encode-concat", total, cancel.as_ref(), &mut progress)?;
                 transcoded.extend(files.iter().cloned());
             }
             Strategy::CopyConcat => {
-                diagnostics = direct_concat::native(&inputs, output, options.repair_bframes, cancel.as_ref(), &mut progress)?;
+                stage(options,"timeline_check");
+                let attempt=if options.repair_bframes && inputs.len()==1 && !prepass {
+                    compatibility::repair(ffmpeg,&inputs[0],output,&work,options,&mut progress).map(Some)
+                }else if prepass {direct_concat::compatible(&execution_plan.inputs,output,false,cancel.as_ref(),&mut progress)}
+                    else {direct_concat::native(&inputs,output,options.repair_bframes,cancel.as_ref(),&mut progress)};
+                diagnostics=match attempt{
+                    Ok(d)=>d,
+                    Err(e) if options.repair_bframes && compatibility::eligible(&e)=>None,
+                    Err(e)=>return Err(e),
+                };
+                if diagnostics.is_none() && options.repair_bframes {
+                    if inputs.len()==1 && !prepass {
+                        let d=compatibility::repair(ffmpeg,&inputs[0],output,&work,options,&mut progress)?;
+                        diagnostics=Some(d);
+                    } else {
+                        for (idx,input) in inputs.iter().enumerate(){
+                            let report=bframes::inspect_audio(&input.file,-1).map_err(MergeError::Io)?;
+                            if !report.anomaly{continue;}
+                            if prepass{continue;}
+                            let fixed=work.join(format!("compatible-{idx}.mp4")).to_string_lossy().into_owned();
+                            let d=compatibility::repair(ffmpeg,input,&fixed,&work,options,&mut |p|progress(0.4*(idx as f64+p)/inputs.len() as f64))?;
+                            execution_plan.inputs[idx]=probe::probe(&ffprobe,&fixed).map_err(MergeError::Probe)?;
+                            execution_plan.inputs[idx].picture_override=input.picture_override.clone();
+                            encoded_audio+=usize::from(d["audio_encoded"].as_bool()==Some(true));
+                            extended_audio_packets+=d["extended_audio_packets"].as_u64().unwrap_or(0);prepared+=1;
+                        }
+                        let mut join=direct_concat::compatible(&execution_plan.inputs,output,false,cancel.as_ref(),&mut |p|progress(0.4+0.6*p));
+                        if join.as_ref().is_err_and(compatibility::eligible) && options.repair_policy!=RepairPolicy::Lossless {
+                            // Per-clip AAC/HE-AAC trims can straddle a join. Never
+                            // discard their audible samples or stretch video.
+                            for idx in 0..execution_plan.inputs.len(){
+                                if execution_plan.inputs[idx].audio.is_none(){continue;}
+                                let input=&execution_plan.inputs[idx];let fixed=work.join(format!("audio-compatible-{idx}.mp4")).to_string_lossy().into_owned();
+                                compatibility::normalize_audio(ffmpeg,input,&fixed,options,&mut |p|progress(0.4+0.3*(idx as f64+p)/inputs.len() as f64))?;
+                                let picture=input.picture_override.clone();execution_plan.inputs[idx]=probe::probe(&ffprobe,&fixed).map_err(MergeError::Probe)?;execution_plan.inputs[idx].picture_override=picture;
+                            }
+                            encoded_audio=execution_plan.inputs.iter().filter(|i|i.audio.is_some()).count();
+                            join=direct_concat::compatible(&execution_plan.inputs,output,false,cancel.as_ref(),&mut |p|progress(0.7+0.29*p));
+                        }
+                        let join=match join{
+                            Err(MergeError::Compatibility{kind,..}) if kind=="container" && options.repair_policy==RepairPolicy::Full=>{
+                                // Inputs already have proven presentation order. Only
+                                // a container limitation can authorize this last tier.
+                                stage(options,"video_encode");
+                                let args=command::build_encode_concat(&execution_plan,output,&options.encode);
+                                run_ffmpeg(ffmpeg,&args,"完整兼容编码",total,cancel.as_ref(),&mut progress)?;
+                                executed_strategy=Strategy::EncodeConcat;transcoded.extend(files.iter().cloned());
+                                Some(serde_json::json!({"route":"compatibility-encode-concat","video_encoded":true,"requires_encoding":true}))
+                            }
+                            other=>other?,
+                        };
+                        if let Some(mut d)=join{
+                            d["route"]="repair-then-copy-concat".into();d["repaired_timestamp_files"]=prepared.into();
+                            d["audio_encoded_files"]=encoded_audio.into();d["requires_encoding"]=(encoded_audio>0||executed_strategy==Strategy::EncodeConcat).into();
+                            d["audio_encoded"]=(encoded_audio>0).into();d["video_encoded"]=(executed_strategy==Strategy::EncodeConcat).into();
+                            d["audio_timeline_preserved"]=(encoded_audio==0).into();d["extended_audio_packets"]=extended_audio_packets.into();
+                            diagnostics=Some(d);
+                        }
+                    }
+                }
                 if diagnostics.is_none() {
-                    if options.repair_bframes {
+                    if options.repair_bframes && prepared==0 {
                         return Err(MergeError::Io("当前组合无法直接无损修复，请选择编码模式后重试（将重新编码）".into()));
                     }
-                    let mut portable=inputs.clone();
+                    let copy_inputs=if prepared>0 {&execution_plan.inputs}else{&inputs};
+                    let mut portable=copy_inputs.clone();
                     // The concat demuxer requires a uniform stream layout. Normalize
                     // stream selection losslessly before its portable fallback.
-                    if inputs.iter().any(|i|i.audio_tracks.len()>1 || (i.audio.is_none()&&!i.audio_tracks.is_empty())) {
-                        for (index,input) in inputs.iter().enumerate() {
+                    if copy_inputs.iter().any(|i|i.audio_tracks.len()>1 || (i.audio.is_none()&&!i.audio_tracks.is_empty())) {
+                        for (index,input) in copy_inputs.iter().enumerate() {
                             let selected=work.join(format!("selected_{index}.mkv")).to_string_lossy().into_owned();
                             let mut args=vec!["-v".into(),"warning".into(),"-y".into(),"-progress".into(),"pipe:1".into(),"-i".into(),input.file.clone(),"-map".into(),"0:v:0".into()];
                             input.map_audio(&mut args,0);
@@ -345,10 +437,20 @@ where
                     run_ffmpeg(ffmpeg, &args, "direct-concat", total, cancel.as_ref(), &mut progress)?;
                     diagnostics = Some(serde_json::json!({"route":"concat-demuxer"}));
                 }
+                if prepass && diagnostics.as_ref().is_some_and(|d|d["route"]!="repair-then-copy-concat") {
+                    let join_route = diagnostics.as_ref().and_then(|d| d["route"].as_str()).unwrap_or("unknown").to_owned();
+                    diagnostics = Some(serde_json::json!({"route":"repair-then-copy-concat", "join_route":join_route,
+                        "repaired_timestamp_files":prepared, "detected_timestamp_files":prepared,
+                        "requires_encoding":encoded_audio>0||executed_strategy==Strategy::EncodeConcat,
+                        "audio_encoded_files":encoded_audio,"audio_encoded":encoded_audio>0,"video_encoded":executed_strategy==Strategy::EncodeConcat,
+                        "audio_timeline_preserved":encoded_audio==0,"extended_audio_packets":extended_audio_packets}));
+                }
             }
             Strategy::Hybrid => {
                 let mut segments: Vec<String> = Vec::new();
+                let mut completed=0.0;
                 for (idx, input) in execution_plan.inputs.iter().enumerate() {
+                    stage(options,"segment");
                     let action = plan.actions[idx];
                     let seg = work.join(format!("seg_{idx:04}.ts"));
                     let seg_str = seg.to_string_lossy().into_owned();
@@ -358,14 +460,15 @@ where
                         ffmpeg,
                         &args,
                         &format!("segment {idx} ({})", action.as_str()),
-                        total,
+                        input.duration / command::normalize_speed(options.encode.speed),
                         cancel.as_ref(),
-                        &mut progress,
+                        &mut |p|progress(0.7*(completed+p*input.duration)/inputs.iter().map(|i|i.duration).sum::<f64>()),
                     )?;
                     if action != FileAction::Copy {
                         transcoded.push(files[idx].clone());
                     }
                     segments.push(seg_str);
+                    completed+=input.duration;
                 }
 
                 let list_file = work.join("concat.txt");
@@ -377,7 +480,8 @@ where
                 std::fs::write(&list_file, list_body).map_err(|e| MergeError::Io(e.to_string()))?;
 
                 let args = command::build_concat_from_segments(output, &list_file.to_string_lossy());
-                run_ffmpeg(ffmpeg, &args, "concat", total, cancel.as_ref(), &mut progress)?;
+                stage(options,"joining");
+                run_ffmpeg(ffmpeg, &args, "concat", total, cancel.as_ref(), &mut |p|progress(0.7+0.29*p))?;
             }
         }
         Ok(transcoded)
@@ -386,11 +490,14 @@ where
     let _ = std::fs::remove_dir_all(&work);
 
     let transcoded = result?;
+    compatibility::cancelled(cancel.as_ref())?;
+    stage(options,"finalize");
+    staged.commit()?;
     on_progress(1.0);
 
     Ok(MergeResult {
-        strategy: plan.strategy,
-        output: output.to_string(),
+        strategy: executed_strategy,
+        output: destination,
         elapsed_ms: started.elapsed().as_millis(),
         transcoded,
         diagnostics,

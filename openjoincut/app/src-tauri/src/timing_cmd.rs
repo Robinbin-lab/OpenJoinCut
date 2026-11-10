@@ -26,7 +26,7 @@ pub async fn inspect_bframes(paths: Vec<String>, sources:Option<Vec<openjoincut_
                 Ok(report)
             })();
             reports.push(result.unwrap_or_else(|reason| TimingReport { path, status: "error".into(), reason,
-                sampled_frames: 0, b_frames: 0, reordered_frames: 0, pts_equals_dts: 0, anomaly: false }));
+                sampled_frames: 0, b_frames: 0, reordered_frames: 0, pts_equals_dts: 0, anomaly: false, head_boundary: false }));
         }
         Ok(reports)
     }).await.map_err(|e| format!("检测任务失败：{e}"))?

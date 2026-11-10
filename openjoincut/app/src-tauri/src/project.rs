@@ -29,12 +29,18 @@ pub struct Output {
 #[serde(deny_unknown_fields)]
 pub struct ExportSettings {
     #[serde(default)]
+    pub encoding_profile:String,
+    #[serde(default)]
+    pub baseline_index:Option<usize>,
+    #[serde(default)]
     pub exact_fast:bool,
     pub mode: String, pub format: String, pub codec: String, pub hw: String,
     pub width: Option<u32>, pub height: Option<u32>, pub fps: Option<f64>,
     pub quality: Option<u32>, pub bitrate_kbps: Option<u32>, pub audio_bitrate_kbps: Option<u32>,
     pub threads: Option<u32>, pub speed: f64, pub tone_map: bool, pub gpu_decode: bool,
     pub repair_bframes: bool, pub after_beep: bool, pub after_open: bool, pub output: Output,
+    #[serde(default)]
+    pub repair_policy: openjoincut_engine::RepairPolicy,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +60,7 @@ fn local_absolute(path: &str) -> bool {
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
         if !one_of(&self.format, &["OpenJoinCut Project", "OpenBandicut Project"]) { return Err("不是 OpenJoinCut 工程文件".into()); }
-        if !matches!(self.version,1|2|3) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
+        if !matches!(self.version,1|2|3|4|5) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
         self.picture.validate()?;
         if !one_of(&self.mode, &["join","cut","split"]) || self.files.len() > 1000 || (self.mode != "join" && self.files.len() > 1) {
             return Err("工程模式或素材数量无效".into());
@@ -71,6 +77,9 @@ impl Project {
         }
         if !one_of(&self.split.by,&["count","duration","size"]) || !bounded(self.split.value,0.001,1e9) { return Err("工程分割参数无效".into()); }
         let e = &self.export;
+        if !one_of(&e.encoding_profile,&["","h264","balanced-hevc","custom"]) || e.baseline_index.is_some_and(|i|i>=self.files.len()) {
+            return Err("工程编码方案或输出基准无效".into());
+        }
         if !one_of(&e.mode,&["auto","copy","encode","hybrid"]) || !one_of(&e.format,&["mp4","mov","mkv"])
             || !one_of(&e.codec,&["","h264","hevc"]) || !one_of(&e.hw,&["auto","cpu"])
             || !bounded(e.speed,0.1,100.) || e.fps.is_some_and(|v| !bounded(v,0.01,1000.))
@@ -93,7 +102,7 @@ pub fn read(path: &Path) -> Result<Project, String> {
     // Check the version before decoding fields, so a newer schema has a useful error.
     let header: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("工程文件损坏或 JSON 格式错误：{e}"))?;
     if !header.get("format").and_then(|v| v.as_str()).is_some_and(|s| one_of(s, &["OpenJoinCut Project", "OpenBandicut Project"])) { return Err("不是 OpenJoinCut 工程文件".into()); }
-    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2|3)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
+    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2|3|4|5)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
     let project: Project = serde_json::from_value(header).map_err(|e| format!("工程数据不完整或字段无效：{e}"))?;
     project.validate()?;
     Ok(project)

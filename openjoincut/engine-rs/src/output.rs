@@ -1,4 +1,34 @@
 //! Never overwrite an input, including symlink and hard-link aliases.
+use std::path::{Path,PathBuf};
+
+/// Every route commits a completed export atomically; cancellation/fallback must
+/// never replace a previous result with a partial encoder output.
+pub(crate) struct StagedOutput { folder:PathBuf, path:PathBuf, destination:PathBuf }
+impl StagedOutput {
+    pub fn new(destination:&str)->Result<Self,crate::MergeError>{
+        let destination=PathBuf::from(destination);
+        let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let folder=crate::workdir::create(Some(parent),".openjoincut-export-job")?;
+        let path=folder.join(format!("result.{}",destination.extension().and_then(|e|e.to_str()).unwrap_or("mp4")));
+        Ok(Self{folder,path,destination})
+    }
+    pub fn path(&self)->String{self.path.to_string_lossy().into_owned()}
+    pub fn commit(&self)->Result<(),crate::MergeError>{
+        std::fs::File::open(&self.path).and_then(|f|f.sync_all()).map_err(|e|crate::MergeError::Io(e.to_string()))?;
+        replace(&self.path,&self.destination).map_err(|e|crate::MergeError::Io(e.to_string()))
+    }
+}
+impl Drop for StagedOutput{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.folder);}}
+#[cfg(not(target_os="windows"))]
+fn replace(from:&Path,to:&Path)->std::io::Result<()>{std::fs::rename(from,to)}
+#[cfg(target_os="windows")]
+fn replace(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="kernel32")] extern "system"{fn MoveFileExW(a:*const u16,b:*const u16,flags:u32)->i32;}
+    let a:Vec<u16>=from.as_os_str().encode_wide().chain(Some(0)).collect();let b:Vec<u16>=to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe{MoveFileExW(a.as_ptr(),b.as_ptr(),9)}==0{Err(std::io::Error::last_os_error())}else{Ok(())}
+}
+
 pub(crate) fn protect_inputs<'a>(output: &str, inputs: impl IntoIterator<Item = &'a str>) -> Result<(), crate::MergeError> {
     let Ok(destination) = std::fs::canonicalize(output) else { return Ok(()) };
     for input in inputs {

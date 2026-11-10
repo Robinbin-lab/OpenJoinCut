@@ -7,15 +7,16 @@ const videoFilters = [{name:"视频",extensions:["mp4","mov","mkv","avi","webm",
 const projectClone = v => JSON.parse(JSON.stringify(v));
 function projectSnapshot() {
   return {
-    format:"OpenJoinCut Project", version:3, mode:appMode, picture:projectClone(picture),
+    format:"OpenJoinCut Project", version:5, mode:appMode, picture:projectClone(picture),
     files:files.map(f => ({path:f.path,relative_path:null,source:sourceOptions(f)})), selected:sel >= 0 && sel < files.length ? sel : null,
     segments:segments.map(s => ({start:s.start,end:s.end})), mark_in:markIn, mark_out:markOut,
     split:{by:$("splitBy").value,value:Number($("splitValue").value)},
-    export:{exact_fast:$("exactFast").checked,mode:$("mode").value,format:outExt(),codec:$("qCodec").value,hw:$("hw").value,
+    export:{encoding_profile:encodingScheme,baseline_index:baselinePath?files.findIndex(f=>f.path===baselinePath):null,exact_fast:$("exactFast").checked,mode:$("mode").value,format:outExt(),codec:$("qCodec").value,hw:$("hw").value,
       width:numOrNull($("tw").value),height:numOrNull($("th").value),fps:numOrNull($("tfps").value),
       quality:numOrNull($("quality").value),bitrate_kbps:numOrNull($("bitrate").value),
       audio_bitrate_kbps:numOrNull($("abitrate").value),threads:numOrNull($("threads").value),speed:currentSpeed(),
       tone_map:$("toneMap").checked,gpu_decode:$("gpuDecode").checked,repair_bframes:$("repairBframes").checked,
+      repair_policy:$("repairPolicy").value,
       after_beep:$("afterBeep").checked,after_open:$("afterOpen").checked,
       output:{name:$("outName").value,folder:$("outDir").value,custom_name:outputNameState.customName,
         custom_folder:outputNameState.customDir,auto_stem:outputNameState.stem}}
@@ -106,6 +107,10 @@ function setProjectSelect(id,value,label) {
   select.value=text;
 }
 function restoreExportSettings(e) {
+  encodingScheme=e.encoding_profile || (e.codec||e.quality!==null||e.bitrate_kbps?"custom":"h264");
+  baselinePath=e.baseline_index!==null && e.baseline_index!==undefined?files[e.baseline_index]?.path||"":"";
+  baselineCustom=!!(e.width||e.height||e.fps);
+  rebuildBaseline();
   const values={mode:e.mode,qFormat:e.format,qCodec:e.codec,hw:e.hw,tw:e.width,th:e.height,tfps:e.fps,
     quality:e.quality,bitrate:e.bitrate_kbps,abitrate:e.audio_bitrate_kbps,threads:e.threads};
   for (const [id,value] of Object.entries(values)) $(id).value=value ?? "";
@@ -120,11 +125,12 @@ function restoreExportSettings(e) {
   for (const [id,key] of [["toneMap","tone_map"],["gpuDecode","gpu_decode"],["afterBeep","after_beep"],["afterOpen","after_open"]]) $(id).checked=e[key];
   $("exactFast").checked=!!e.exact_fast;
   $("repairBframes").checked=false; // Recheck the actual media before enabling a saved repair request.
+  $("repairPolicy").value=e.repair_policy||"lossless";
   $("outName").value=e.output.name; $("outDir").value=e.output.folder;
-  Object.assign(outputNameState,{key:files.length ? `${appMode}:${files[0].path.replace(/\\/g,"/")}` : "",
-    stem:e.output.auto_stem,customName:e.output.custom_name,customDir:e.output.custom_folder,ext:e.format});
+  Object.assign(outputNameState,{key:files.length ? `${appMode}:${files[0].path.replace(/\\/g,"/")}:${automaticNamingTask()}` : "",
+    stem:e.output.custom_name?e.output.auto_stem:normalizedAutomaticStem(e.output.auto_stem,files[0]?.path,appMode,automaticNamingTask()),customName:e.output.custom_name,customDir:e.output.custom_folder,ext:e.format});
   setProjectSelect("preset","project","工程设置"); curPreset="";
-  paintMode();
+  paintMode();paintEncodingScheme();syncOutputName();
 }
 async function applyProjectDocument(document,probed,path,relocated=false,fromHistory=false) {
   // Finish any old cross-file seek before changing the list it refers to.

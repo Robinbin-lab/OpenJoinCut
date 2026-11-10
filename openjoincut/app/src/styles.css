@@ -398,3 +398,19 @@ input[aria-invalid="true"] {border-color:#ffaaa1;outline-color:#ffaaa1}
 .range-tools{display:flex;align-items:center;gap:7px;padding:0 12px 6px;color:#b9c8dc;font-size:11px;min-width:0}
 #rangeView{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#rangeZoomLabel{min-width:24px;text-align:center}.range-tools .btn-mini{padding:2px 8px;min-height:24px}
 #exactFastPanel{padding:10px 0;border-block:1px solid #465464}#exactFastPanel .pref-note{margin:8px 0}
+
+/* Compact export settings: parameter detail stays below the disclosure. */
+#dlg{width:min(700px,94vw);}
+#exportSettings .sectitle{display:none;}
+#exportSettings>.frow{margin:12px 0;}
+#outputSpec{padding-top:0;margin-bottom:16px;}
+#settingsFoot{align-items:center;gap:10px;}
+#processingSummary{margin-right:auto;color:var(--warn);font-size:12px;max-width:50%;}
+#processingSummary[data-copy="true"]{color:#8cddb1;}
+.text-button{border:0;background:transparent;color:var(--muted);text-decoration:underline;cursor:pointer;font:inherit;padding:0;}
+#processingFiles{padding-left:20px;color:var(--muted);line-height:1.8;overflow-wrap:anywhere;}
+#schemeError{color:var(--warn);}
+#bframeDetails .timing-panel{margin:8px 0;border:0;padding:0;}
+#bframeDetails .timing-heading{display:none;}
+#encodingSchemeRow.hide{display:none;}
+@media(max-width:560px){#settingsFoot{flex-wrap:wrap;}#processingSummary{max-width:100%;flex-basis:100%;}}

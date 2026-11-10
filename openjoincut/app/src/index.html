@@ -191,13 +191,14 @@
       <div class="frow" style="padding-top:12px">
         <label>模式</label>
         <div class="seg grow">
-          <button type="button" id="mFast" disabled>高速模式<small id="fastState">请先选择视频</small></button>
-          <button type="button" id="mEnc">编码模式<small>重新编码</small></button>
-          <button type="button" id="mAuto" class="on">智能模式<small id="smartState">等待分析</small></button>
+          <button type="button" id="mFast" disabled>高速模式<small class="hide" id="fastState">请先选择视频</small></button>
+          <button type="button" id="mEnc">编码模式<small class="hide">重新编码</small></button>
+          <button type="button" id="mAuto" class="on">智能模式<small class="hide" id="smartState">等待分析</small></button>
         </div>
       </div>
-      <div class="sub" id="modeHint">拼接优先无损、需要时转码；截取和分割按帧精确编码</div>
-
+      <div class="frow hide" id="encodingSchemeRow"><label for="encodingScheme">编码方案</label><select id="encodingScheme" class="grow"><option value="h264">H.264 · 兼容优先</option><option value="balanced-hevc">均衡 · H.265 硬件</option><option value="custom">自定义</option></select></div>
+      <div class="sub" id="outputSpec">以首个视频为准</div>
+      <p class="sub hide" id="schemeError" role="status"></p>
       <div class="frow">
         <label for="qFormat">文件格式</label>
         <select id="qFormat" class="grow">
@@ -207,18 +208,10 @@
         </select>
       </div>
 
-      <div class="frow">
-        <label>关于视频</label>
-        <div class="grow readonly" id="vidInfo">—</div>
-      </div>
-      <div class="frow">
-        <label>关于音频</label>
-        <div class="grow readonly" id="audInfo">—</div><button class="btn-mini" id="exportAudio">选择音轨…</button>
-      </div>
       <div class="sectitle">输出</div>
       <div class="frow">
         <label for="outName">文件名</label>
-        <input type="text" id="outName" class="grow" placeholder="自动使用第一个文件的完整名称" />
+        <input type="text" id="outName" class="grow" placeholder="原文件名（不含扩展名） _merged_日期_时分" />
       </div>
       <div class="frow">
         <label for="outDir">文件夹</label>
@@ -227,15 +220,34 @@
         <button type="button" class="btn-mini" id="btnOpenOut">打开</button>
       </div>
 
+      <details class="settings-details" id="bframeDetails"><summary>B 帧与时间戳检测 <span id="bframeCompact">等待检测</span></summary>
       <section id="bframePanel" class="timing-panel hide" aria-label="B 帧与时间戳检测">
         <div class="timing-heading"><b>B 帧与时间戳检测</b><span id="bframeStatus" role="status" aria-live="polite">等待检测</span></div>
         <label class="timing-option"><input type="checkbox" id="repairBframes" disabled> 修复已检测到的 B 帧时间戳异常</label>
         <p id="bframeHint">B 帧本身是正常的编码方式。</p>
+        <div class="frow"><label for="repairPolicy">兼容策略</label><select id="repairPolicy" class="grow">
+          <option value="lossless">仅无损兼容（默认）</option>
+          <option value="audio">必要时允许音频编码，保留视频画质</option>
+          <option value="full">必要时允许完整兼容编码</option>
+        </select></div>
         <details><summary>检测详情与范围</summary><ul id="bframeFiles"></ul>
-          <p>首版检测 H.264 前 128 帧中已验证的显示时间戳异常；抽检通过不代表全片没有其他问题。勾选修复后，导出时会继续逐包校验，不符合规则则停止。</p>
+          <p>检测 H.264 开头 128 帧的已知显示时间戳异常。导出时完整检查时间轴，优先保留音轨原始时间关系；只在所选策略允许时兼容编码。无法确定画面顺序或存在真实损坏时停止并说明原因。</p>
         </details>
       </section>
 
+      </details>
+      <details class="settings-details" id="moreSettings"><summary>更多设置 <span>输出基准、质量、音轨</span></summary>
+      <div class="frow"><label for="outputBaseline">输出基准</label><select id="outputBaseline" class="grow"><option value="">首个视频（默认）</option><option value="custom">自定义规格</option></select></div>
+      <div class="frow">
+        <label>关于视频</label>
+        <div class="grow readonly" id="vidInfo">—</div>
+      </div>
+      <div class="frow">
+        <label>关于音频</label>
+        <div class="grow readonly" id="audInfo">—</div><button type="button" class="btn-mini" id="exportAudio">选择音轨…</button>
+      </div>
+      <p class="sub" id="modeHint"></p>
+      <details id="processingDetails"><summary>处理详情</summary><ul id="processingFiles"></ul></details>
       <div id="exactFastPanel" class="hide"><label class="chk"><input type="checkbox" id="exactFast">尝试精确高速截取</label><p class="pref-note">智能模式下仅重编码边界 GOP，完整 GOP 直接拷贝；音频按所选轨道编码。首版支持 H.264 Baseline、固定 24/25/30/50/60 fps、原画面、MP4/MOV。含 B 帧或验证未通过时自动使用帧精确编码，完成页会显示实际方式。</p></div>
       <details class="settings-details" id="encodingSettings"><summary>编码设置 <span id="encodingSummary">保持原始规格</span></summary>
       <div class="frow">
@@ -266,7 +278,7 @@
         </select>
       </div>
       <div class="frow">
-        <label for="quality">质量 CRF</label>
+        <label for="quality">质量参数</label>
         <input type="number" id="quality" class="grow" placeholder="留空 = 默认（21）" min="0" max="51" />
       </div>
 
@@ -315,6 +327,7 @@
       <div class="after-options">      <label class="chk"><input type="checkbox" id="afterBeep" checked /> 完成后提示音</label>
       <label class="chk"><input type="checkbox" id="afterOpen" checked /> 完成后打开输出目录</label>
 </div>
+      </details>
       <input type="hidden" id="mode" value="auto" />
       <input type="hidden" id="hw" value="auto" />
       <input type="hidden" id="bitrate" />
@@ -346,6 +359,7 @@
       <button type="button" class="btn-start" id="jobClose">取消</button>
     </div>
     <div class="dlg-foot" id="settingsFoot">
+      <span id="processingSummary" role="status">等待分析</span><button type="button" class="text-button hide" id="showProcessing">查看详情</button>
       <button type="button" class="btn-start" id="dlgOk">开始</button>
       <button type="button" class="btn-mini" id="dlgCancel">取消</button>
     </div>
@@ -399,9 +413,11 @@
           <div class="pref-fields">
             <label>处理模式<select id="prefMode"><option value="auto">智能模式（推荐）</option><option value="copy">高速模式</option><option value="encode">编码模式</option></select></label>
             <label>文件格式<select id="prefFormat"><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="mov">MOV</option></select></label>
+            <label>修复兼容策略<select id="prefRepairPolicy"><option value="lossless">仅无损兼容</option><option value="audio">必要时允许音频编码</option><option value="full">必要时允许完整编码</option></select></label>
           </div>
           <details><summary>编码与音频默认值</summary>
             <div class="pref-fields">
+              <label>默认编码方案<select id="prefEncodingScheme"><option value="h264">H.264 · 兼容优先</option><option value="balanced-hevc">均衡 · H.265 硬件</option><option value="custom">自定义</option></select></label>
               <label>视频编码<select id="prefCodec"><option value="">跟随源文件</option><option value="h264">H.264 / AVC</option><option value="hevc">H.265 / HEVC</option></select></label>
               <label>编码器<select id="prefEncoder"><option value="auto">自动（优先硬件）</option><option value="cpu">CPU</option></select></label>
               <label>宽度<input id="prefWidth" type="number" min="1" max="32768" placeholder="保持原始"></label>
@@ -418,7 +434,7 @@
           </details>
           <button type="button" class="btn-mini" id="prefFromCurrent">读取当前导出参数</button>
         </fieldset>
-        <fieldset><legend>文件命名</legend><p class="pref-note">保留第一个文件的完整名称，追加操作类型与时间。拼接示例：视频.mp4_merged_日期_时间.mp4。每次导出可以修改文件名。</p></fieldset>
+        <fieldset><legend>文件命名</legend><p class="pref-note">使用第一个文件的名称，去掉最后的扩展名，追加操作类型与日期、小时分钟。拼接示例：视频 _merged_20261109_0252.mp4。每次导出可以修改文件名。</p></fieldset>
       </section>
       <section id="prefFast" role="tabpanel" aria-labelledby="prefTabFast" data-pref-panel="fast" hidden>
         <fieldset><legend>高速模式提醒</legend>
@@ -474,6 +490,7 @@
 <script defer src="js/layout.js"></script>
 <script defer src="js/segments.js"></script>
 <script defer src="js/bframes.js"></script>
+<script defer src="js/encoding.js"></script>
 <script defer src="js/export.js"></script>
 <script defer src="js/settings.js"></script>
 <script defer src="js/project.js"></script>

@@ -21,9 +21,9 @@ fn hashes(p:&str,stream:&str)->Vec<String>{
 fn broken_b_frame_timing_is_repaired_without_recoding_and_chapters_sar_survive(){
  let d=dir("repair");let src=fixture(&d,true);let out=d.join("joined.mp4");
  let r=smart_merge("ffmpeg",&[src.clone(),src.clone()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
- assert_eq!(r.diagnostics.as_ref().unwrap()["route"],"direct-remux");assert_eq!(r.diagnostics.as_ref().unwrap()["repaired_timestamp_files"],2);
+ assert_eq!(r.diagnostics.as_ref().unwrap()["route"],"repair-then-copy-concat");assert_eq!(r.diagnostics.as_ref().unwrap()["repaired_timestamp_files"],2);
  let meta=probe(&out);assert_eq!(meta["chapters"].as_array().unwrap().len(),2);assert_eq!(meta["streams"][0]["sample_aspect_ratio"],"1:1");
- for stream in ["0:v:0","0:a:0"]{let h=hashes(&src,stream);let all=[h.clone(),h].concat();assert_eq!(hashes(out.to_str().unwrap(),stream),all,"payload changed: {stream}");}
+ for stream in ["0:v:0","0:a:0"]{let h=hashes(&src,stream);let next=if stream=="0:a:0"{h[1..].to_vec()}else{h.clone()};let all=[h,next].concat();assert_eq!(hashes(out.to_str().unwrap(),stream),all,"payload changed (only the following clip's AAC preroll may be omitted): {stream}");}
  let o=Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=pts_time,sample_aspect_ratio","-of","json"]).arg(&out).output().unwrap();
  let frames:serde_json::Value=serde_json::from_slice(&o.stdout).unwrap();let ts:Vec<f64>=frames["frames"].as_array().unwrap().iter().map(|v|v["pts_time"].as_str().unwrap().parse().unwrap()).collect();
  assert!(frames["frames"].as_array().unwrap().iter().all(|f|f["sample_aspect_ratio"]=="1:1"),"decoded SPS aspect ratio differs from container");
@@ -57,7 +57,8 @@ fn chapters_longer_than_an_hour_keep_quicktime_track_times() {
  let metadata=probe(&out);let chapters=metadata["chapters"].as_array().unwrap();assert_eq!(chapters.len(),2);
  let end=chapters[0]["end_time"].as_str().unwrap().parse::<f64>().unwrap();assert!(end>3900.0&&end<4001.0,"long chapter truncated: {end}");
  let chapter_stream=metadata["streams"].as_array().unwrap().iter().find(|s|s["codec_type"]=="data").unwrap();
- assert_eq!(chapter_stream["time_base"],"1/1000");
+ let tick=chapter_stream["time_base"].as_str().unwrap().split('/').map(|s|s.parse::<f64>().unwrap()).collect::<Vec<_>>();
+ assert!(tick[0]/tick[1]<=0.001,"chapter clock is too coarse");
  assert!(chapter_stream["duration"].as_str().unwrap().parse::<f64>().unwrap()>7800.0);
  std::fs::remove_dir_all(d).unwrap();
 }
@@ -137,12 +138,19 @@ fn he_aac_clock_is_derived_from_decoded_sample_rate_without_recoding() {
   run(&["-v","error","-y","-i",healthy.to_str().unwrap(),"-map","0:v:0","-map","0:a:0","-c","copy","-bsf:v","setts=pts=DTS",broken.to_str().unwrap()]);
   assert_eq!(openjoincut_engine::bframes::inspect(broken.to_str().unwrap()).unwrap().status,"repairable");
   let input=broken.to_string_lossy().into_owned();
-  let result=smart_merge("ffmpeg",&[input.clone(),input.clone()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
-  assert_eq!(result.diagnostics.unwrap()["repaired_timestamp_files"],2);
-  let meta=probe(&out);let streams=meta["streams"].as_array().unwrap();
-  let vd: f64=streams[0]["duration"].as_str().unwrap().parse().unwrap();let ad:f64=streams[1]["duration"].as_str().unwrap().parse().unwrap();
-  assert!((vd-ad).abs()<0.002 && (8.0..8.5).contains(&vd),"HE-AAC clock shortened or stretched incorrectly: {vd}, {ad}");
-  for stream in ["0:v:0","0:a:0"] {let h=hashes(&input,stream);assert_eq!(hashes(out.to_str().unwrap(),stream),[h.clone(),h].concat());}
+  let mut options=MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()};
+  let result=smart_merge("ffmpeg",std::slice::from_ref(&input),out.to_str().unwrap(),&options,|_|{}).unwrap();
+  assert_eq!(result.diagnostics.unwrap()["repaired_timestamp_files"],1);
+  for stream in ["0:v:0","0:a:0"]{assert_eq!(hashes(&input,stream),hashes(out.to_str().unwrap(),stream));}
+  let original=probe(&broken);let audio_duration=original["streams"][1]["duration"].as_str().unwrap().parse::<f64>().unwrap();
+  let single=probe(&out);assert!((single["streams"][0]["duration"].as_str().unwrap().parse::<f64>().unwrap()-4.0).abs()<0.0001);assert!((single["streams"][1]["duration"].as_str().unwrap().parse::<f64>().unwrap()-audio_duration).abs()<0.0001);
+  // HE-AAC's second preroll packet straddles the audible boundary. MP4
+  // cannot represent its per-clip trim at a join; require audio permission.
+  let err=smart_merge("ffmpeg",&[input.clone(),input.clone()],out.to_str().unwrap(),&options,|_|{}).unwrap_err();assert!(err.to_string().contains("audio_timing"),"{err}");
+  options.repair_policy=openjoincut_engine::RepairPolicy::Audio;
+  let joined=smart_merge("ffmpeg",&[input.clone(),input.clone()],out.to_str().unwrap(),&options,|_|{}).unwrap();assert_eq!(joined.diagnostics.unwrap()["audio_encoded_files"],2);
+  let h=hashes(&input,"0:v:0");assert_eq!(hashes(out.to_str().unwrap(),"0:v:0"),[h.clone(),h].concat());
+  let joined_meta=probe(&out);let vd=joined_meta["streams"][0]["duration"].as_str().unwrap().parse::<f64>().unwrap();let ad=joined_meta["streams"][1]["duration"].as_str().unwrap().parse::<f64>().unwrap();assert!((vd-(audio_duration+4.0)).abs()<0.04 && (ad-2.0*audio_duration).abs()<0.04,"audio-only compatibility changed clip clocks: {vd}, {ad}");
   run(&["-v","error","-i",out.to_str().unwrap(),"-map","0:v:0","-map","0:a:0","-f","null","-"]);
  }
  std::fs::remove_dir_all(d).unwrap();
@@ -160,13 +168,14 @@ fn video_only_flattened_pts_remain_repairable() {
 }
 
 #[test]
-fn changing_aac_clock_fails_without_replacing_output() {
+fn declared_aac_clock_extension_is_preserved_instead_of_rejected() {
  let d=dir("audio_discontinuity");let base=fixture(&d,true);let src=d.join("audio-gap.mp4");let out=d.join("existing.mp4");
  run(&["-v","error","-y","-i",&base,"-map","0:v:0","-map","0:a:0","-c","copy","-bsf:a","setts=pts='PTS+gte(N,160)*48':dts='DTS+gte(N,160)*48'",src.to_str().unwrap()]);
  std::fs::write(&out,b"previous completed export").unwrap();
- let result=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{});
- assert!(result.is_err(),"audio discontinuity must not be silently rewritten");
- assert_eq!(std::fs::read(&out).unwrap(),b"previous completed export");
+ let result=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
+ assert_eq!(result.diagnostics.unwrap()["audio_timeline_preserved"],true);
+ let clock=|p:&Path|{let x=Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_packets","-show_entries","packet=pts,dts,duration:packet_side_data=skip_samples","-of","json"]).arg(p).output().unwrap();serde_json::from_slice::<serde_json::Value>(&x.stdout).unwrap()};
+ assert_eq!(clock(&src),clock(&out),"the declared one millisecond extension must not be closed");
  assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|x|x.file_name().to_string_lossy().starts_with(".openjoincut-export")));
  std::fs::remove_dir_all(d).unwrap();
 }

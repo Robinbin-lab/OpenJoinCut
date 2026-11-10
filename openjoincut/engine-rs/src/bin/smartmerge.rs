@@ -23,6 +23,7 @@ const HELP: &str = r#"smartmerge — 智能视频合并（copy / hybrid / encode
       --tonemap          HDR→SDR 色调映射
       --check-bframes    检测 H.264 B 帧与时间戳（JSON，不导出）
       --repair-bframes   修复已支持的 H.264 时间戳异常（默认关闭）
+      --repair-policy <p> lossless（默认）| audio | full；转码仍需确定正确显示顺序
       --plan             只输出计划，不执行
       --hw-info          打印本机硬件编码能力
   -h, --help
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
     let mut show_plan = false;
     let mut hw_info = false;
     let mut repair_bframes = false;
+    let mut repair_policy=openjoincut_engine::RepairPolicy::default();
     let mut check_bframes = false;
 
     let mut i = 0;
@@ -73,6 +75,7 @@ fn main() -> ExitCode {
             "--gpu-decode" => encode.gpu_decode = true,
             "--tonemap" => encode.tone_map = true,
             "--repair-bframes" => repair_bframes = true,
+            "--repair-policy"=>repair_policy=match next(&mut i).as_deref(){Some("lossless")=>openjoincut_engine::RepairPolicy::Lossless,Some("audio")=>openjoincut_engine::RepairPolicy::Audio,Some("full")=>openjoincut_engine::RepairPolicy::Full,_=>return usage_err("--repair-policy 需要 lossless|audio|full")},
             "--check-bframes" => check_bframes = true,
             "--plan" => show_plan = true,
             "--hw-info" => hw_info = true,
@@ -153,6 +156,7 @@ fn main() -> ExitCode {
 
     let opts = MergeOptions {
         repair_bframes,
+        repair_policy,
         mode,
         encode,
         hardware: Some(hw),

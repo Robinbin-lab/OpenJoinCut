@@ -4,7 +4,7 @@
   <p><strong>Cut, split, and join videos on your own computer.</strong></p>
   <p>Copy compatible streams without re-encoding. Encode when needed. Save your work as a project.</p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0">Download for Mac</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.5">Download for Mac</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
 </div>
 
 ## What is OpenJoinCut?
@@ -19,7 +19,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 
 | Item | Status |
 | --- | --- |
-| Version | **0.2.0** — audio export and project persistence, per-clip transforms, range handles, and precise smart cutting |
+| Version | **0.2.5** — simpler export UI, balanced H.265 hardware encoding, and first-clip or selected-clip output baselines |
 | Supported package | **Apple Silicon Macs, macOS 27.0 or later** |
 | Downloads | DMG and ZIP, including FFmpeg, libmpv, and required native dependencies |
 | End-user dependencies | No Homebrew, Rust, or developer tools required |
@@ -27,7 +27,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 | Language | The application UI is currently Simplified Chinese; project documentation is available in Chinese and English |
 | Other platforms | No validated Intel Mac, older macOS, or Windows package is included in this release |
 
-Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.0). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
+Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.5). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
 
 Because this distribution is **not notarized**, macOS may block its first launch. After verifying that the download came from this project, open **System Settings → Privacy & Security** and use **Open Anyway** for the blocked application. Managed devices may prevent this override. Do not disable Gatekeeper globally. Additional [installation notes](docs/INSTALL.md) are currently in Chinese.
 
@@ -45,9 +45,15 @@ Arrange clips on the left and preview on the right. Drag to reorder, resize the 
 
 ### Join and export settings
 
-Choose high-speed, encoding, or smart mode, review the B-frame timing inspection, and configure the output in one dialog.
+The compact dialog shows the mode, output summary, filename, and folder. Normal B-frame results are collapsed; dimensions, frame rate, quality, audio, and the output baseline are under More settings.
 
 ![OpenJoinCut join dialog with export modes, B-frame inspection, and output settings](docs/screenshots/merge-dialog.jpg)
+
+### Balanced H.265 hardware encoding
+
+Encoding mode defaults to the H.264 compatibility profile. Choose Balanced H.265 hardware explicitly to convert to HEVC; the footer states that all videos will be re-encoded.
+
+![OpenJoinCut encoding dialog with the balanced H.265 hardware profile and re-encoding notice](docs/screenshots/encoding-dialog.jpg)
 
 ### Export progress
 
@@ -76,12 +82,20 @@ The export UI currently offers **MP4, MKV, and MOV** containers. Available proce
 | Mode | How it works | When to use it |
 | --- | --- | --- |
 | **High-speed** | Copies compatible video/audio streams without recompressing those streams | Compatible joins, or cuts where keyframe-related boundary constraints are acceptable |
-| **Encoding** | Re-encodes according to the output settings | Strict cut boundaries, rotation, speed changes, resizing, frame-rate conversion, and similar processing |
-| **Smart** | Chooses stream copying, mixed processing, or encoding and displays the selected strategy | Letting the application determine an appropriate export path |
+| **Encoding** | Defaults to H.264; offers balanced H.265 hardware or custom settings | Strict cut boundaries, rotation, speed changes, resizing, frame-rate conversion, and similar processing |
+| **Smart** | Uses the first clip as the default baseline, preserves compatible video, and processes mismatches; another baseline or custom settings can be selected | Letting the application determine an appropriate export path |
 
 The dialog shows whether high-speed mode is available. **Lossless stream copying does not guarantee frame-accurate cuts at arbitrary positions.** A start point may snap to a keyframe, and an end point may retain reference frames needed for decoding. Use encoding when exact boundaries matter.
 
 The direct-join path also handles chapter offsets, timestamps at clip boundaries, and display aspect ratio. Performance depends on the media, storage device, and settings; no fixed speed multiplier is promised.
+
+### Output baseline and balanced HEVC
+
+- **Output baseline:** defaults to the first clip’s properties, codec, and frame rate. Under More settings → Output baseline, choose another clip or custom dimensions/frame rate. Reordering updates the default baseline; an explicitly selected clip stays selected.
+- **Smart mode favors copying:** it no longer selects a majority format, highest resolution, or highest frame rate automatically, or re-encodes everything merely because more clips differ. The footer reports preserved/re-encoded counts with expandable details.
+- **Encoding defaults to H.264.** The optional Balanced H.265 hardware profile uses Apple VideoToolbox, defaults to MP4 with hvc1, and uses quality-based rate control. It can be saved as a personal encoding default; returning to Smart or High-speed does not retain a forced HEVC target.
+- The balanced profile currently supports the verified **8-bit SDR** path. Unsupported hardware, HDR, and higher bit depths produce a clear message instead of silently switching to CPU encoding. Single-file conversion preserves selected AAC audio when compatible; tasks requiring audio normalization report their actual route.
+- Output size, speed, and quality depend on the source and settings; no fixed compression ratio or quality score is promised.
 
 ### Optional precise smart cutting
 
@@ -98,7 +112,7 @@ The join dialog can detect supported cases where **H.264 B-frame presentation or
 
 This is a sampled check for a specific class of H.264 problems. It is not a complete media diagnostic and cannot fix every playback stutter, codec issue, or damaged file.
 
-Supported cases include the verified progressive, constant-frame-rate H.264 timing anomaly with AAC-LC, HE-AAC, HE-AAC v2, or no audio. Audio timing uses discovered codec parameters and a complete preflight scan. Continuous shortened interior AAC packets are retained. Unknown frame sizes, excessive audio/video duration differences, and mid-stream clock discontinuities stop repair instead of reporting success.
+Supported cases include the verified progressive, constant-frame-rate H.264 timestamp anomaly, covered head-edit boundaries, and AAC-LC, HE-AAC, HE-AAC v2, or no audio. Preflight checks the complete timeline and prioritizes original audio timing and compressed packets, including supported shortened and extended packet cases. Choose lossless-only compatibility, audio encoding when necessary, or full compatibility encoding when necessary. Uncertain picture order and genuine corruption stop processing with a reason.
 
 ### Projects and recovery
 
@@ -113,7 +127,15 @@ Projects created under the earlier OpenBandicut name remain supported. On first 
 3. **Click Start (`开始`).** Check the output filename, folder, container, and export mode. Review the strategy selected by Smart mode and any B-frame diagnostic message.
 4. **Export and inspect the result.** Follow progress in the same dialog, then play the file or open its folder. Save a project if you want to continue editing later.
 
-Default join filenames use the first clip's full name, for example `clip01.mp4_merged_timestamp.mp4`. Reordering clips updates an automatically generated filename; a manually entered name is preserved.
+Automatic filenames use the first clip’s name **without its original extension**, followed by the operation and date/hour/minute. Manually entered names take precedence.
+
+| Operation | Example |
+| --- | --- |
+| Regular join, including copying existing HEVC streams | `clip01 _merged_20261110_1430.mp4` |
+| Explicit single-file H.265 conversion | `clip01_H265_20261110_1430.mp4` |
+| Explicit H.265 encoding and join | `clip01_H265merge_20261110_1430.mp4` |
+
+The output folder defaults to the source folder. The main window restores its previous size and position after reopening.
 
 ## Development
 
@@ -141,11 +163,11 @@ See [BUILD.md](docs/BUILD.md) for the release workflow (currently in Chinese). P
 
 ## Validation and limitations
 
-0.2.0 passed **162 Rust tests, 58 UI/interaction checks, and 15 exported-file/capture checks**. Distinct synthetic audio tones verify stream selection across copy, hybrid, encoding, cutting, splitting, and B-frame repair, including muted segments and project restoration. Precise smart-cut outputs pass FFmpeg and macOS system decoding; the 150 copied interior frames decode identically to the source.
+0.2.5 passed **189 Rust tests and 62 Mac UI/interaction checks**, plus real mouse verification. Coverage includes first/selected baselines, mode isolation, project restoration, HEVC hardware output, selected-audio preservation, and audio/video start offsets. Balanced single-file and joined outputs pass full decoding checks. Packaged dependencies were exercised without Homebrew access.
 
 - A separate, freshly configured Mac has not yet been tested. Intel Macs, older macOS versions, and Windows releases still need adaptation and validation.
 - Each material exports one selected audio track (the first by default), or no audio. Multiple simultaneous audio tracks, subtitles and attachments are not preserved. Video track selection still affects preview only; export uses the first video track.
-- Picture rotation/flips can be applied per material or to all materials. Project v3 stores these overrides and audio choices and reads v1/v2 projects; older versions cannot read v3 projects.
+- Picture rotation/flips can be applied per material or to all materials. Project v5 also stores encoding profiles and output-baseline choices and reads v1–v4 projects; older application versions cannot read v5 projects.
 - High-speed cutting, mixed joining, and B-frame repair have input/format restrictions. Lossless processing is not available for every input.
 - This Mac distribution is ad-hoc signed, without Developer ID signing or Apple notarization.
 

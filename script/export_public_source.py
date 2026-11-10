@@ -33,8 +33,8 @@ for file in ['env.sh','release_env.sh','build_and_run.sh','test_macos.sh','valid
              'collect_rust_notices.py','rebuild_compat_deps.sh','export_public_source.py','archive_sources.py','prepare_icon.swift','create_demo_media.sh','demo_overlay.swift',
              'release_meta.py','verify_macos_release.py','release_macos.sh']:
     copy('script/'+file)
-if (ROOT/'docs/screenshots').is_dir():
-    copy('docs/screenshots')
+for name in ('main-window.jpg','merge-dialog.jpg','encoding-dialog.jpg','export-progress.jpg'):
+    copy('docs/screenshots/'+name)
 public_documents = ('README.md', 'README.en.md', 'INSTALL.md', 'BUILD.md', 'RELEASE_NOTES.md')
 for file in (ROOT/'distribution'/name for name in public_documents):
     if not file.is_file():raise SystemExit('Missing public product document: '+file.name)

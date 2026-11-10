@@ -11,6 +11,8 @@ use crate::{ffmpeg_bin, hardware_cached, to_override, AppState, TargetReq};
 #[derive(Deserialize)]
 pub(crate) struct SplitRequest {
     #[serde(default)]
+    encoding_profile: String,
+    #[serde(default)]
     exact_fast:bool,
     #[serde(default)]
     source: probe::SourceOptions,
@@ -91,6 +93,7 @@ pub(crate) async fn split_file(
         exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
+            encoding_profile: req.encoding_profile,
             picture: req.picture,
             quality: req.quality,
             bitrate_kbps: req.bitrate_kbps,

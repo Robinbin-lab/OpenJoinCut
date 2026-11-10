@@ -7,6 +7,7 @@ use crate::probe::MediaInfo;
 
 #[derive(Debug, Clone, Default)]
 pub struct EncodeOptions {
+    pub encoding_profile: String,
     pub picture: crate::picture::Picture,
     /// x264 CRF 语义 0-51；None → 按编码器默认
     pub quality: Option<u32>,
@@ -73,6 +74,26 @@ const AUDIO_RATE: u32 = 48000;
 
 fn audio_bitrate(opts: &EncodeOptions) -> u32 {
     opts.audio_bitrate_kbps.unwrap_or(192)
+}
+
+/// Balanced is an explicit Mac SDR preset, never an implicit CPU fallback.
+pub fn validate_profile(inputs:&[MediaInfo], target:&Target, profile:&str)->Result<(),String>{
+    if profile.is_empty() || profile=="h264" || profile=="custom" {return Ok(());}
+    if profile!="balanced-hevc" {return Err("未知编码方案".into());}
+    if target.codec!="hevc" || target.encoder!="hevc_videotoolbox" {return Err("均衡方案需要可用的 H.265 Apple 硬件编码器，请选择其他方案".into());}
+    if target.video.pix_fmt!="yuv420p" || inputs.iter().any(|i|matches!(i.video.color_transfer.as_str(),"smpte2084"|"arib-std-b67") || i.video.pix_fmt.contains("10") || i.video.pix_fmt.contains("12")) {
+        return Err("均衡方案目前支持 8 位 SDR；HDR 或高位深素材请使用自定义设置".into());
+    }
+    Ok(())
+}
+pub fn target_encoder_args(target:&Target,opts:&EncodeOptions)->Vec<String>{
+    if opts.encoding_profile=="balanced-hevc" {
+        // q:v is VideoToolbox's 0..100 scale, not CPU CRF or a VMAF target.
+        let quality=if (target.video.width as u64)*(target.video.height as u64)<=1920*1080 {73}else{68};
+        return vec!["-c:v".into(),"hevc_videotoolbox".into(),"-q:v".into(),quality.to_string(),
+            "-allow_sw".into(),"0".into(),"-realtime".into(),"0".into(),"-tag:v".into(),"hvc1".into()];
+    }
+    encoder_args(&target.codec,&target.encoder,opts)
 }
 
 /// 编码器参数（硬件/软件各自的最优组合）。
@@ -266,11 +287,14 @@ pub(crate) fn build_encode_timeline(plan: &Plan, out: &str, opts: &EncodeOptions
 }
 fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges: Option<&[(f64, f64)]>) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
-    let has_audio = plan.inputs.iter().any(|i|i.audio.is_some());
+    let copy_audio = opts.encoding_profile=="balanced-hevc" && plan.inputs.len()==1 && ranges.is_none()
+        && normalize_speed(opts.speed)==1.0 && plan.inputs[0].audio.as_ref().is_some_and(|a|a.codec=="aac");
+    let has_audio = !copy_audio && plan.inputs.iter().any(|i|i.audio.is_some());
     let atempo = atempo_suffix(opts);
     let speed = normalize_speed(opts.speed);
     for (idx, i) in plan.inputs.iter().enumerate() {
         let mut chain = video_filter_chain(i, &plan.target, opts);
+        if copy_audio {for f in &mut chain {if f=="setpts=PTS-STARTPTS" {*f="setpts=PTS".into();}}}
         let speed_duration = i.duration / speed;
         if speed != 1.0 || ranges.is_some() {
             // Resample each segment after setpts so concat does not infer its
@@ -317,10 +341,11 @@ fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges
     args.extend(["-filter_complex".into(), parts.join(";")]);
     args.extend(["-map".into(), "[vout]".into()]);
     if has_audio { args.extend(["-map".into(), "[aout]".into()]); }
-    args.extend(encoder_args(&plan.target.codec, &plan.target.encoder, opts));
+    args.extend(target_encoder_args(&plan.target, opts));
     args.extend(["-pix_fmt".into(), plan.target.video.pix_fmt.clone()]);
+    if copy_audio {args.extend(["-map".into(),format!("0:{}",plan.inputs[0].audio_spec()),"-c:a".into(),"copy".into()]);}
     if has_audio { args.extend(audio_encode_args(opts)); }
-    args.extend(["-fps_mode".into(), "cfr".into()]);
+    args.extend(["-fps_mode".into(), if copy_audio{"passthrough"}else{"cfr"}.into()]);
     crate::container::push_muxer(&mut args, out);
     args.push(out.into());
     args
@@ -341,6 +366,7 @@ pub(crate) fn build_segment_with_audio(input:&MediaInfo,target:&Target,action:Fi
     let mut args: Vec<String> = vec![
         "-hide_banner".into(), "-y".into(),
         "-v".into(), "warning".into(),
+        "-progress".into(), "pipe:1".into(), "-nostats".into(),
     ];
 
     match action {
@@ -404,7 +430,7 @@ pub(crate) fn build_segment_with_audio(input:&MediaInfo,target:&Target,action:Fi
             } else {
                 args.extend(["-filter_complex".into(),format!("[0:v:0]{vchain}[v]"),"-map".into(),"[v]".into()]);
             }
-            args.extend(encoder_args(&target.codec, &target.encoder, opts));
+            args.extend(target_encoder_args(target, opts));
             args.extend(["-pix_fmt".into(), target.video.pix_fmt.clone()]);
             if want_audio { args.extend(audio_encode_args(opts)); }
             args.extend(["-f".into(), "mpegts".into(), out_ts.into()]);

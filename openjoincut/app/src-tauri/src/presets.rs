@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Preset {
     pub name: String,
+    pub encoding_profile:String,
+    pub codec:Option<String>,
     /// auto | copy | hybrid | encode
     pub mode: String,
     pub quality: Option<u32>,
@@ -29,6 +31,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: String::new(),
+            encoding_profile:String::new(),codec:None,
             mode: "auto".into(),
             quality: None,
             bitrate_kbps: None,

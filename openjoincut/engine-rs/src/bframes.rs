@@ -12,6 +12,8 @@ pub struct TimingReport {
     pub reordered_frames: u32,
     pub pts_equals_dts: u32,
     pub anomaly: bool,
+    #[serde(default)]
+    pub head_boundary: bool,
 }
 
 /// Reads at most 128 video packets after stream discovery; does not decode pictures.
@@ -39,5 +41,5 @@ pub fn inspect_audio(path: &str, audio_index: i32) -> Result<TimingReport, Strin
     }
     #[cfg(not(target_os = "macos"))]
     Ok(TimingReport { path: path.into(), status: "unsupported".into(), reason: "platform".into(),
-        sampled_frames: 0, b_frames: 0, reordered_frames: 0, pts_equals_dts: 0, anomaly: false })
+        sampled_frames: 0, b_frames: 0, reordered_frames: 0, pts_equals_dts: 0, anomaly: false, head_boundary: false })
 }

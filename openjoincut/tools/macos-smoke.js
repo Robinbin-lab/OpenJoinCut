@@ -62,6 +62,35 @@
   try {
     config = await call("qa_config");
     await until(() => window.__obReady, 45000);
+    if(config.window_position_only){
+      const area=config.geometry.screen;
+      check(area&&area.scale>0,"monitor work area unavailable");
+      for(const [width,height,dx,dy] of [[1040,680,160,80],[1120,720,280,140]]){
+        await test(`native-window-geometry-${width}-${height}`,async()=>{
+          const x=Math.round(area.x+Math.min(dx*area.scale,Math.max(0,area.width-width*area.scale)));
+          const y=Math.round(area.y+Math.min(dy*area.scale,Math.max(0,area.height-height*area.scale)));
+          await call("qa_resize",{width,height});await call("qa_move",{x,y});
+          const observed=await until(async()=>{const g=(await call("qa_config")).geometry;return g.x===x&&g.y===y&&Math.abs(g.width-width)<=1&&Math.abs(g.height-height)<=1?g:false;});
+          await sleep(500);return {requested:{x,y,width,height},observed};
+        });
+      }
+      await call("qa_save_report",{report:{config,results,complete:true}});return;
+    }
+    if(config.window_size_only){
+      // Exercise real native resize events without importing media or changing
+      // project/preferences data. The external runner verifies the state file.
+      for(const [width,height] of [[1040,680],[1120,720]]){
+        await test(`native-window-size-${width}-${height}`,async()=>{
+          await call("qa_resize",{width,height});
+          // WKWebView's viewport excludes the native title bar. The runner
+          // separately asserts the exact logical height in window-size.json.
+          await until(()=>Math.abs(window.innerWidth-width)<=1&&window.innerHeight>0&&window.innerHeight<=height+1&&height-window.innerHeight<80);
+          await sleep(500); // Allow the debounced settings writer to finish.
+          return {requestedWidth:width,requestedHeight:height,viewportWidth:window.innerWidth,viewportHeight:window.innerHeight};
+        });
+      }
+      await call("qa_save_report",{report:{config,results,complete:true}});return;
+    }
     await test("cold-start-home", async () => {
       check(appInfo.version===config.version && appInfo.build>0 && $("appVersion").textContent.includes(appInfo.version),"release metadata differs between UI and binary");
       check(!$("home").classList.contains("hide"), "home not visible");
@@ -178,16 +207,17 @@
       return {gap:3,values};
     });
     await test("default-name-reorder-and-custom-name", async () => {
-      check($("outName").value.startsWith("素材 A.mp4_merged_"), "first full filename missing");
+      check($("outName").value.startsWith("素材 A _merged_"), "first source stem missing");
+      check(/^素材 A _merged_\d{8}_\d{4}$/.test($("outName").value),"automatic name includes an old extension, seconds or milliseconds");
       files.reverse(); render();
-      check($("outName").value.startsWith("素材 B.mp4_merged_"), "reorder did not update first filename");
+      check($("outName").value.startsWith("素材 B _merged_"), "reorder did not update first filename");
       $("outName").value = "自己的.完整名称"; $("outName").oninput();
       files.reverse(); render();
       check(outputPath.endsWith("/自己的.完整名称.mp4"), "custom name changed or lost dot suffix");
       $("qFormat").value = "mov"; $("qFormat").onchange();
       check(outputPath.endsWith("/自己的.完整名称.mov"), "format change damaged custom name");
       $("qFormat").value = "mp4"; $("outName").value = ""; $("outName").oninput();
-      check(outputPath.includes("素材 A.mp4_merged_"), "empty name did not restore automatic naming");
+      check(outputPath.includes("素材 A _merged_"), "empty name did not restore automatic naming");
       await refreshPlan();
       return { basename: outputPath.split("/").pop() };
     });
@@ -231,7 +261,7 @@
       sel = 0; render(); const original = files[0].path;
       $("moveNext").click();
       check(sel === 1 && files[1].path === original, "move forward lost selected file");
-      check($("outName").value.startsWith("素材 B.mp4_merged_"), "order control did not refresh default name");
+      check($("outName").value.startsWith("素材 B _merged_"), "order control did not refresh default name");
       $("movePrev").click();
       check(sel === 0 && files[0].path === original && $("movePrev").disabled, "move backward/boundary failed");
       check(document.querySelector(".card-name").textContent === "素材 A.mp4", "card filename missing");
@@ -344,6 +374,41 @@
       const result=await exportUI("timing-short-aac","copy");
       check($("jobMessage").textContent.includes("已修复 1 段"),"short AAC edit failed repair");
       const [report]=await call("inspect_bframes",{paths:[result.output]});check(!report.anomaly,"short AAC output remains broken");
+      return result;
+    });
+    await test("bframe-extended-aac-keeps-timeline-without-encoding",async()=>{
+      while(files.length)removeAt(files.length-1);
+      await addPaths([`${config.root}/AAC 中途延长包.mp4`]);await openExportDialog();
+      check($("repairBframes").checked&&!$("repairPolicy").disabled,"compatible repair is not available by default");
+      $("repairPolicy").value="lossless";$("repairPolicy").onchange();await until(()=>!planPending&&exportPlan);
+      const result=await exportUI("timing-extended-aac","copy");
+      check($("jobMessage").textContent.includes("保留 1 个延长音频包")&&$("jobMessage").textContent.includes("无需重新编码"),"lossless extended-packet result missing");return result;
+    });
+    await test("bframe-audio-only-fallback-and-project-policy",async()=>{
+      while(files.length)removeAt(files.length-1);
+      await addPaths([`${config.root}/PCM 音轨异常.mov`]);await openExportDialog();
+      $("repairPolicy").value="audio";$("repairPolicy").onchange();await until(()=>!planPending&&exportPlan?.audio_compatibility);
+      check($("modeHint").textContent.includes("音轨")&&$("smartState").textContent.includes("音频兼容"),"audio-only compatibility planning is misleading");
+      check($("encodingSummary").textContent.includes("音频按需兼容")&&!$("abitrate").disabled,"audio compatibility settings still promise all-stream lossless processing");
+      const saved=projectSnapshot(),path=`${config.root}/audio-compatible.obcut`;
+      await call("save_project",{path,project:saved});const restored=await call("read_project",{path});
+      check(restored.project.export.repair_policy==="audio"&&restored.project.version===5,"repair policy not persisted");
+      const result=await exportUI("timing-audio-compatible","auto");
+      check($("jobMessage").textContent.includes("音频兼容编码")&&$("jobMessage").textContent.includes("视频压缩数据原样保留"),"audio-only encoding outcome missing");
+      check($("jobMode").textContent.includes("音频兼容")&&$("jobAudio").textContent.includes("音频兼容编码"),"actual audio encoding is not reflected in result details");
+      $("repairPolicy").value="lossless";return result;
+    });
+    await test("bframe-edited-head-default-repair-and-copy-output", async () => {
+      while(files.length) removeAt(files.length-1);
+      await addPaths([`${config.root}/head-edit-flat.mp4`]);
+      await openExportDialog();
+      check(bframeReports[0].head_boundary && bframeReports[0].status === "repairable", "edited head remains unsupported");
+      check($("repairBframes").checked && !$("repairBframes").disabled, "edited head repair not selected by default");
+      check($("bframeFiles").textContent.includes("片头编辑边界"), "specific supported head condition missing");
+      const result = await exportUI("timing-head-edit", "copy");
+      check($("jobMessage").textContent.includes("已修复 1 段") && $("jobMessage").textContent.includes("无需重新编码"), "edited head copy outcome missing");
+      const [report] = await call("inspect_bframes", {paths:[result.output]});
+      check(!report.anomaly && report.status === "no_issue", "edited head output remains broken");
       return result;
     });
     await test("bframe-input-change-and-unsupported-state", async () => {
@@ -846,6 +911,33 @@
         check(document.querySelector('.titlebar').scrollWidth<=document.querySelector('.titlebar').clientWidth,"toolbar overflow");
       }
       return p;
+    });
+    await test("balanced-scheme-baseline-naming-project-and-mode-isolation",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");
+      await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`,`${config.root}/竖屏 无音轨.mp4`]);await until(()=>!planPending&&exportPlan);
+      check(exportPlan.width===640&&exportPlan.fps===30&&exportPlan.strategy==="hybrid","first-source planning wrong");
+      baselinePath=files[2].path;rebuildBaseline();await refreshPlan();
+      check(exportPlan.width===360&&exportPlan.height===640&&exportPlan.fps===25,"explicit baseline not applied");
+      const chosen=baselinePath;await saveProjectCore(`${config.root}/baseline-v5.obcut`);
+      await openProjectCore(`${config.root}/baseline-v5.obcut`);check(baselinePath===chosen,"baseline not restored");
+      sel=2;moveSelected(-1);await refreshPlan();check(baselinePath===chosen&&exportPlan.width===360,"reorder changed selected baseline");
+      baselinePath="";baselineCustom=false;rebuildBaseline();await setMode("encode");
+      check(encodingScheme==="h264"&&exportPlan.encoder.includes("h264"),"encoding does not default H264");
+      encodingScheme="balanced-hevc";await refreshPlan();syncOutputName();
+      check(exportPlan.encoder==="hevc_videotoolbox"&&/H265merge_\d{8}_\d{4}$/.test($("outName").value),"balanced/naming incorrect");
+      await saveProjectCore(`${config.root}/balanced-v5.obcut`);
+      await openProjectCore(`${config.root}/balanced-v5.obcut`);check(activeEncodingProfile()==="balanced-hevc","scheme not restored");
+      await setMode("auto");check(!activeEncodingProfile()&&targetReq()===null,"balanced leaked into smart mode");
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");
+      await addPaths([`${config.root}/素材 A.mp4`]);await until(()=>!planPending&&exportPlan);
+      await setMode("encode");encodingScheme="balanced-hevc";await refreshPlan();syncOutputName();
+      check(/_H265_\d{8}_\d{4}$/.test($("outName").value),"single H265 name incorrect");
+      const single=await exportUI("balanced-single","encode");
+      await setMode("auto");check(exportPlan.strategy==="copy-concat"&&!$("encodingSchemeRow").classList.contains("hide")===false,"smart retained encode scheme");
+      await addPaths([`${config.root}/素材 B.mp4`]);await until(()=>!planPending&&exportPlan);await setMode("encode");
+      encodingScheme="balanced-hevc";await refreshPlan();
+      const merged=await exportUI("balanced-merge","encode");
+      return {single,merged};
     });
     await applyProjectDocument(projectClone(defaultProject),[],"");await clearCurrentRecovery();
     goHome(); await syncPreviewVisible();

@@ -42,3 +42,20 @@ pub fn export_plan(inputs:&[MediaInfo], mode:Mode, hw:&crate::hw::Hardware,
     }
     Ok(p)
 }
+
+/// An explicit repair policy may convert an unsupported audio codec while
+/// retaining a provably compatible video stream. Keep strict-fast availability
+/// separate: this is a smart compatibility route, not an all-stream lossless one.
+pub fn compatibility_plan(inputs:&[MediaInfo],mode:Mode,hw:&crate::hw::Hardware,ov:Option<&TargetOverride>,speed:Option<f64>,
+    tone_map:bool,ext:&str,picture:&Picture,repair:bool,policy:crate::RepairPolicy)->Result<Plan,String>{
+    let normal=export_plan(inputs,mode,hw,ov,speed,tone_map,ext,picture);
+    if !repair || policy==crate::RepairPolicy::Lossless || mode==Mode::Encode ||
+        crate::plan::copy_stream_reason(inputs,ext).is_none(){return normal;}
+    let mut video_only=inputs.to_vec();for input in &mut video_only{input.audio=None;input.audio_index=None;}
+    if let Ok(mut p)=export_plan(&video_only,Mode::Copy,hw,ov,speed,tone_map,ext,picture){
+        p.inputs=inputs.to_vec();p.actions=inputs.iter().map(|i|if i.audio.is_some(){crate::FileAction::Remux}else{crate::FileAction::Copy}).collect();
+        p.target.audio=crate::plan::plan(inputs,Mode::Encode,hw).target.audio;
+        return Ok(p);
+    }
+    normal
+}

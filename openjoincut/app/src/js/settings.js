@@ -24,7 +24,7 @@ $("btnSettings").onclick = async () => {
 function setMode(m) {
   if (busy || (m === "copy" && $("mFast").disabled)) return;
   fastFallbackReason="";
-  $("mode").value = m; paintMode();
+  $("mode").value = m; paintMode();paintEncodingScheme();syncOutputName();
   return refreshPlan();
 }
 $("mFast").onclick = () => setMode("copy");
@@ -106,6 +106,8 @@ $("dlg").addEventListener("close", async () => {
 
 function applyPreset(p) {
   curPreset = p.name;
+  encodingScheme=p.encoding_profile || "custom";
+  $("qCodec").value=p.codec||"";
   $("quality").value = p.quality ?? "";
   $("bitrate").value = p.bitrate_kbps ?? "";
   $("abitrate").value = p.audio_bitrate_kbps ?? "";
@@ -120,7 +122,7 @@ function applyPreset(p) {
   return setMode(p.mode || "auto");
 }
 function asPreset(name) {
-  return { name, mode: $("mode").value, quality: numOrNull($("quality").value),
+  return { name,encoding_profile:encodingScheme,codec:$("qCodec").value||null, mode: $("mode").value, quality: numOrNull($("quality").value),
     bitrate_kbps: numOrNull($("bitrate").value), audio_bitrate_kbps: numOrNull($("abitrate").value),
     width: numOrNull($("tw").value), height: numOrNull($("th").value),
     fps: numOrNull($("tfps").value), tone_map: $("toneMap").checked, builtin: false };

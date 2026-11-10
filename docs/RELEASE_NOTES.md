@@ -1,3 +1,27 @@
+# OpenJoinCut 0.2.5 · Mac
+
+- 精简导出弹窗：编码方案仅在编码模式显示，输出基准、质量与音轨收进“更多设置”。
+- 编码模式默认 H.264，新增主动选择的“均衡 · H.265 硬件”，支持已验证的 Apple VideoToolbox 8 位 SDR 路径；不静默降级 CPU，也不影响高速／智能的无损优先。
+- 智能模式默认跟随首视频，可另选素材或自定义规格；保留匹配的视频，不再按多数规格或素材数量占比整批重编码。
+- 普通合并命名保持不变；主动单视频转 HEVC 使用 `name_H265_YYYYMMDD_HHMM`，HEVC 编码合并使用 `name_H265merge_YYYYMMDD_HHMM`。
+- 工程 v5 保存方案和输出基准，兼容读取 v1–v4；支持恢复窗口位置和大小。
+- 延续并扩展 H.264 时间戳兼容处理：覆盖已验证的片头边界和 AAC 包时长情况，保留音频原始时间关系；需要编码时遵循所选兼容策略。
+- 修复混合分段的进度输出；H.265 单视频转换在兼容条件下保留所选 AAC 音轨。
+
+- Simpler export dialog with encoding profiles shown only in Encoding mode; advanced controls and the output baseline stay under More settings.
+- H.264 remains the encoding default. Explicitly choose Balanced H.265 hardware for the verified Apple VideoToolbox 8-bit SDR path; no silent CPU fallback and no forced HEVC conversion in High-speed or Smart mode.
+- Smart mode follows the first clip by default, supports another baseline/custom settings, and preserves compatible video rather than using majority format or clip-count thresholds.
+- Separate automatic names for regular joins, single-file H.265 conversions, and H.265 encoding joins; date stamps use minute precision.
+- Project v5 saves profiles and baselines, reads v1–v4, and the app restores window position/size.
+- Expanded covered H.264 head-boundary and AAC timing compatibility; original audio timing is prioritized and encoding follows the selected policy.
+- Restored per-segment progress reporting and compatible AAC copying for single-file HEVC conversion.
+
+**Validation / 验证：** 189 Rust tests and 62 Mac UI checks passed, with real mouse verification and full decoding of balanced outputs. Detailed development records and test media are not included.
+
+**Apple Silicon / macOS 27.0+. Ad-hoc signed, not Developer ID signed or notarized. No separate clean-Mac validation.** See [installation notes](INSTALL.md).
+
+---
+
 # OpenJoinCut 0.2.0
 
 - 修复 B 帧处理在中途连续短 AAC 包处误报 audio clock changed 的问题。导出前验证整条音轨，保留短包实际时长、压缩数据与音频选择；真实不连续、累计漂移和超出范围的时钟仍会停止。

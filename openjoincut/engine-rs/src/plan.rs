@@ -110,6 +110,7 @@ pub struct Plan {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TargetOverride {
+    pub base_index: Option<usize>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<f64>,
@@ -120,7 +121,8 @@ pub struct TargetOverride {
 
 impl TargetOverride {
     pub fn is_empty(&self) -> bool {
-        self.width.is_none()
+        self.base_index.is_none()
+            && self.width.is_none()
             && self.height.is_none()
             && self.fps.is_none()
             && self.pix_fmt.is_none()
@@ -128,32 +130,10 @@ impl TargetOverride {
     }
 }
 
-/// 选基准规格：视频指纹出现次数最多者；并列取分辨率更高者。
+/// 默认严格跟随首个视频；显式基准由 plan_with 选择。
 pub fn pick_target(inputs: &[MediaInfo], hardware: &crate::hw::Hardware) -> Target {
-    let mut groups: Vec<(String, Vec<&MediaInfo>)> = Vec::new();
-    for i in inputs {
-        let k = video_key(i);
-        match groups.iter_mut().find(|(gk, _)| *gk == k) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((k, vec![i])),
-        }
-    }
-    groups.sort_by(|a, b| {
-        b.1.len()
-            .cmp(&a.1.len())
-            .then_with(|| {
-                let pa: u64 = a.1[0].video.pixels();
-                let pb: u64 = b.1[0].video.pixels();
-                pb.cmp(&pa)
-            })
-    });
-    let base = groups[0].1[0];
-
-    let max_fps = inputs
-        .iter()
-        .map(|i| i.video.fps)
-        .fold(0.0_f64, f64::max)
-        .max(if base.video.fps > 0.0 { base.video.fps } else { 0.0 });
+    let base = &inputs[0];
+    let max_fps = base.video.fps;
 
     // 音频基准：有音轨的文件里出现次数最多的规格
     let mut audio_groups: Vec<((String, u32, u32), usize)> = Vec::new();
@@ -237,7 +217,8 @@ pub fn plan(inputs: &[MediaInfo], mode: Mode, hardware: &crate::hw::Hardware) ->
 
 /// 当前导出通道可直接封装的码流。预览与执行共用，避免 UI 承诺无法执行的高速模式。
 pub fn copy_stream_reason(inputs: &[MediaInfo], ext: &str) -> Option<String> {
-    if !matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "mkv" | "ts") {
+    let ext=ext.to_ascii_lowercase();let ext=ext.as_str();
+    if !matches!(ext, "mp4" | "mov" | "mkv" | "ts") {
         return Some("当前高速通道不支持此输出容器".into());
     }
     for input in inputs {
@@ -245,7 +226,9 @@ pub fn copy_stream_reason(inputs: &[MediaInfo], ext: &str) -> Option<String> {
             return Some(format!("当前高速通道不支持 {} 视频，请使用编码模式", input.video.codec));
         }
         if let Some(a) = &input.audio {
-            if !matches!(a.codec.as_str(), "aac" | "mp3" | "ac3") {
+            let compatible=matches!(a.codec.as_str(), "aac" | "mp3" | "ac3") ||
+                (matches!(ext,"mov"|"mkv") && (a.codec.starts_with("pcm_") || matches!(a.codec.as_str(),"alac"|"flac"|"opus"|"vorbis"|"eac3"|"dts")));
+            if !compatible {
                 return Some(format!("当前高速通道不支持 {} 音频，请使用编码模式", a.codec));
             }
         }
@@ -299,6 +282,7 @@ pub fn export_plan(
             return Err(format!("高速模式不可用：{reason}"));
         }
     }
+    if ov.and_then(|o|o.base_index).is_some_and(|i|i>=inputs.len()) { return Err("输出基准素材不存在，请重新选择".into()); }
     let actual_mode = if crate::command::normalize_speed(speed) != 1.0 || tone_map
         || copy_stream_reason(inputs, ext).is_some() { Mode::Encode } else { mode };
     let mut p = plan_with(inputs, actual_mode, hardware, ov);
@@ -322,26 +306,9 @@ pub fn plan_with(
     hardware: &crate::hw::Hardware,
     ov: Option<&TargetOverride>,
 ) -> Plan {
-    let mut target = pick_target(inputs, hardware);
-
-    let mut groups: Vec<(String, Vec<&MediaInfo>)> = Vec::new();
-    for i in inputs {
-        let k = video_key(i);
-        match groups.iter_mut().find(|(gk, _)| *gk == k) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((k, vec![i])),
-        }
-    }
-    groups.sort_by(|a, b| {
-        b.1.len()
-            .cmp(&a.1.len())
-            .then_with(|| b.1[0].video.pixels().cmp(&a.1[0].video.pixels()))
-    });
-    let base: MediaInfo = groups[0]
-        .1
-        .first()
-        .map(|m| (*m).clone())
-        .unwrap_or_else(|| inputs[0].clone());
+    let index = ov.and_then(|o|o.base_index).unwrap_or(0).min(inputs.len()-1);
+    let base = inputs[index].clone();
+    let mut target = pick_target(std::slice::from_ref(&base), hardware);
 
     // 应用目标规格覆盖：合成一个“有效基准”，后面的动作判定都相对它
     let mut effective_base = base.clone();
@@ -404,10 +371,9 @@ pub fn plan_with(
                 Strategy::CopyConcat
             } else if transcode == inputs.len() {
                 Strategy::EncodeConcat
-            } else if transcode <= std::cmp::max(1, inputs.len() / 2) {
-                Strategy::Hybrid
             } else {
-                Strategy::EncodeConcat
+                // Preserve compatible video regardless of how many other clips differ.
+                Strategy::Hybrid
             }
         }
     };
@@ -463,6 +429,19 @@ mod tests {
     }
 
     #[test]
+    fn first_source_wins_over_majority_pixels_and_fps_and_selected_baseline_is_honored() {
+        let inputs=vec![media(640,360,25.,true),media(1920,1080,60.,true),media(1920,1080,60.,true)];
+        let p=plan(&inputs,Mode::Auto,&Hardware::cpu());
+        assert_eq!((p.target.video.width,p.target.video.fps),(640,25.));
+        assert_eq!(p.strategy,Strategy::Hybrid);assert_eq!(p.actions[0],FileAction::Copy);
+        let o=TargetOverride{base_index:Some(1),..Default::default()};
+        let p=plan_with(&inputs,Mode::Auto,&Hardware::cpu(),Some(&o));
+        assert_eq!((p.target.video.width,p.target.video.fps),(1920,60.));assert_eq!(p.actions[1],FileAction::Copy);
+        let invalid=TargetOverride{base_index:Some(10),..Default::default()};
+        assert!(export_plan(&inputs,Mode::Auto,&Hardware::cpu(),Some(&invalid),None,false,"mp4").is_err());
+    }
+
+    #[test]
     fn all_identical_picks_copy() {
         let inputs = vec![media(1920, 1080, 30.0, true), media(1920, 1080, 30.0, true)];
         let p = plan(&inputs, Mode::Auto, &Hardware::cpu());
@@ -500,14 +479,15 @@ mod tests {
     }
 
     #[test]
-    fn all_different_picks_encode() {
+    fn all_different_preserves_first_video() {
         let inputs = vec![
             media(1920, 1080, 30.0, true),
             media(1280, 720, 25.0, true),
             media(640, 480, 24.0, true),
         ];
         let p = plan(&inputs, Mode::Auto, &Hardware::cpu());
-        assert_eq!(p.strategy, Strategy::EncodeConcat);
+        assert_eq!(p.strategy, Strategy::Hybrid);
+        assert_eq!(p.actions[0], FileAction::Copy);
     }
 
     #[test]

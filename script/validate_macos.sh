@@ -17,6 +17,15 @@ ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 -c c
   -bsf:v 'setts=pts=DTS' "$QA/B帧时间戳异常.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/B帧时间戳异常.mp4" -map 0:v:0 -map 0:a:0 -c copy \
   -bsf:a "setts=pts='PTS-gte(N,100)*448':dts='DTS-gte(N,100)*448'" "$QA/AAC 中途短包.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/B帧时间戳异常.mp4" -map 0:v:0 -map 0:a:0 -c copy \
+  -bsf:a "setts=pts='PTS+gte(N,100)*768':dts='DTS+gte(N,100)*768'" "$QA/AAC 中途延长包.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/B帧时间戳异常.mp4" -map 0:v:0 -map 0:a:0 -c:v copy -c:a pcm_alaw "$QA/PCM 音轨异常.mov"
+ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=320x180:r=2997/50:d=4' \
+  -f lavfi -i 'sine=f=440:r=48000:d=4' -c:v libx264 -bf 3 -g 60 -pix_fmt yuv420p \
+  -video_track_timescale 11988 -c:a aac -ac 2 "$QA/head-edit-reference.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/head-edit-reference.mp4" -map 0:v:0 -map 0:a:0 -c copy \
+  -bsf:v "setts=pts='DTS-if(eq(N,0),52,0)':dts='DTS-if(eq(N,0),52,0)'" \
+  -bsf:a 'setts=pts=PTS-1600:dts=DTS-1600' -video_track_timescale 11988 "$QA/head-edit-flat.mp4"
 ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0:v:0 -map 0:a:0 \
   -c:v copy -bsf:v 'setts=pts=DTS' -c:a aac_at -profile:a 4 -ar 44100 -ac 2 -b:a 48k "$QA/HE-AAC 时间戳异常.mp4"
 ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=160x90:r=30:d=1' \

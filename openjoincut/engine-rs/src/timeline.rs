@@ -461,6 +461,8 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
         }
     }
 
+    crate::command::validate_profile(&distinct,&target,&opts.encode.encoding_profile).map_err(MergeError::Io)?;
+
     // 有效基准：把 override 应用到 base 上，供动作判定使用
     let first = &distinct[0];
     let mut base = first.clone();

@@ -31,8 +31,10 @@ typedef struct {
     AVFormatContext *f;
     AVIOContext *io;
     FileIO file;
-    int v, a, repair, delay, audio_samples;
+    int v, a, repair, delay, audio_samples, head_boundary, compatible;
     int64_t span, frames, audio_frames, step, audio_span, short_audio_packets;
+    int64_t first_video_dts, head_step, audio_first_dts;
+    int64_t origin, video_shift, audio_end, extended_audio_packets, audio_gaps;
     AVRational fps;
 } Input;
 static int interrupt_io(void *arg) {
@@ -164,7 +166,10 @@ static int inspect_timing(Input *i, TimingCheck *check) {
     AVCodecParserContext *parser = av_parser_init(AV_CODEC_ID_H264);
     AVPacket *packet = av_packet_alloc();
     int ret = 0, progressive = 1, constant = 1, poc_valid = 1;
-    int64_t previous = AV_NOPTS_VALUE, previous_display = -1, gop = 0, step = 0, displays[128];
+    int64_t previous_display = -1, gop = 0, step = 0, displays[128];
+    int64_t timestamps[128], durations[128];
+    int first_flags = 0;
+    i->head_boundary = 0;
     if (!codec || !parser || !packet) {
         ret = AVERROR(ENOMEM);
         goto done;
@@ -181,6 +186,10 @@ static int inspect_timing(Input *i, TimingCheck *check) {
             if (ret < 0)
                 goto done;
             int n = check->sampled;
+            timestamps[n] = packet->dts;
+            durations[n] = packet->duration;
+            if (!n)
+                first_flags = packet->flags;
             if (parser->key_frame == 1 && parser->output_picture_number == 0)
                 gop = n;
             if (!n && (parser->key_frame != 1 || parser->output_picture_number != 0))
@@ -201,14 +210,6 @@ static int inspect_timing(Input *i, TimingCheck *check) {
                 progressive = 0;
             if (packet->dts == AV_NOPTS_VALUE)
                 constant = 0;
-            if (previous != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE) {
-                int64_t diff = packet->dts - previous;
-                if (!step)
-                    step = diff;
-                else if (llabs(diff - step) > 1)
-                    constant = 0;
-            }
-            previous = packet->dts;
         }
         av_packet_unref(packet);
     }
@@ -216,8 +217,36 @@ static int inspect_timing(Input *i, TimingCheck *check) {
         ret = 0;
     if (ret < 0)
         goto done;
-    i->step = step;
     i->delay = codec->has_b_frames > 0 ? codec->has_b_frames : 2;
+    // Learn the steady clock after the first packet, not from a potentially
+    // edited first sample. Only a bounded, negative-preroll MP4-style head is
+    // allowed to differ. The whole-file pass below rechecks every packet.
+    if (check->sampled >= 3 && timestamps[1] != AV_NOPTS_VALUE && timestamps[2] != AV_NOPTS_VALUE)
+        step = timestamps[2] - timestamps[1];
+    if (step <= 0)
+        constant = 0;
+    for (int n = 1; n < check->sampled; n++) {
+        if (timestamps[n] == AV_NOPTS_VALUE || timestamps[n - 1] == AV_NOPTS_VALUE) {
+            constant = 0;
+            continue;
+        }
+        int64_t diff = timestamps[n] - timestamps[n - 1];
+        if (llabs(diff - step) <= 1)
+            continue;
+        if (n == 1 && step > 0 && step <= INT64_MAX / (i->delay + 2) &&
+            diff > 0 && diff <= 2 * step && llabs(diff - durations[0]) <= 1 &&
+            timestamps[0] < 0 && timestamps[0] >= -(i->delay + 1) * step &&
+            timestamps[1] <= 0 && v->start_time == 0 && (first_flags & AV_PKT_FLAG_DISCARD) &&
+            llabs(timestamps[0] + diff + (i->delay - 1) * step) <= 1) {
+            i->head_boundary = 1;
+            i->first_video_dts = timestamps[0];
+            i->head_step = diff;
+        } else
+            constant = 0;
+    }
+    i->step = step;
+    if (check->sampled)
+        i->first_video_dts = timestamps[0];
     check->anomaly =
         check->sampled >= 16 && check->b_frames > 0 && check->reordered > 0 && check->equal == check->sampled;
     if (check->sampled < 16)
@@ -227,18 +256,20 @@ static int inspect_timing(Input *i, TimingCheck *check) {
         check->reason = "sample_clear";
     } else if (!progressive || !poc_valid)
         check->reason = "picture_order";
-    else if (!constant || step <= 0 || i->frames <= 0 || i->fps.num <= 0 || i->fps.den <= 0)
+    else if (!constant || step <= 0 || (!i->compatible && i->frames <= 0) || i->fps.num <= 0 || i->fps.den <= 0 ||
+             (i->head_boundary && i->frames > INT64_MAX / step))
         check->reason = "clock";
-    else if (a && (a->codecpar->codec_id != AV_CODEC_ID_AAC || i->audio_frames <= 0 ||
+    else if (!i->compatible && a && (a->codecpar->codec_id != AV_CODEC_ID_AAC || i->audio_frames <= 0 ||
                    a->codecpar->sample_rate <= 0 || i->audio_samples <= 0 ||
                    i->audio_frames > INT64_MAX / i->audio_samples))
         check->reason = "audio";
     else {
-        int64_t span = av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
+        int64_t span = i->head_boundary ? us(i->frames * step, v->time_base)
+                                        : av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
         int64_t audio_span = a ? av_rescale_q(i->audio_frames * i->audio_samples,
                                               (AVRational){1, a->codecpar->sample_rate}, AV_TIME_BASE_Q)
                                : span;
-        if (llabs(audio_span - span) > 250000)
+        if (!i->compatible && llabs(audio_span - span) > 250000)
             check->reason = "duration";
         else {
             check->repairable = 1;
@@ -259,22 +290,39 @@ static int inspection_control(void *opaque, double progress) {
     return 0;
 }
 
+static int valid_head_video_packet(const Input *i, const AVPacket *p, int64_t n) {
+    if (n < 0 || n >= i->frames || p->pts == AV_NOPTS_VALUE || p->pts != p->dts)
+        return 0;
+    int64_t expected = n ? i->first_video_dts + i->head_step + (n - 1) * i->step
+                         : i->first_video_dts;
+    int64_t duration = n ? i->step : i->head_step;
+    return llabs(p->dts - expected) <= 1 && llabs(p->duration - duration) <= 1;
+}
+
 // MP4 edits can shorten an AAC packet inside a track, not just its final packet.
 // Accept those edits only when the following DTS continues exactly at the prior
 // packet's declared end. Never close a real gap or rewrite an overlapping clock.
 // Scan before creating an output: the measured clock also determines video span.
 static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
-    if (i->a < 0)
+    if (i->a < 0 && !i->head_boundary)
         return 0;
-    AVStream *a = i->f->streams[i->a];
+    AVStream *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
     AVPacket *p = av_packet_alloc();
     if (!p)
         return AVERROR(ENOMEM);
     int ret;
-    int64_t count = 0, sum = 0, first = AV_NOPTS_VALUE, previous = AV_NOPTS_VALUE, previous_duration = 0;
+    int64_t count = 0, video_count = 0, sum = 0, first = AV_NOPTS_VALUE, previous = AV_NOPTS_VALUE, previous_duration = 0;
     i->short_audio_packets = 0;
     while ((ret = av_read_frame(i->f, p)) >= 0) {
-        if (p->stream_index == i->a) {
+        if (i->head_boundary && p->stream_index == i->v) {
+            if (!valid_head_video_packet(i, p, video_count)) {
+                snprintf(detail, detail_size, "video clock changed after edited first packet at packet %lld", (long long)video_count);
+                ret = AVERROR_INVALIDDATA;
+                break;
+            }
+            video_count++;
+        }
+        if (a && p->stream_index == i->a) {
             int64_t samples = av_rescale_q(p->duration, a->time_base,
                                            (AVRational){1, a->codecpar->sample_rate});
             if (p->dts == AV_NOPTS_VALUE || p->pts != p->dts || samples <= 0 ||
@@ -307,9 +355,9 @@ static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
             previous_duration = samples;
             // Keep the existing complete-frame tail/priming reconciliation.
             // Interior edits retain their actual duration and all packet data.
-            if (count == i->audio_frames - 1)
+            if (count == i->audio_frames - 1 && !i->head_boundary)
                 samples = i->audio_samples;
-            else if (samples < i->audio_samples - 1)
+            else if (count < i->audio_frames - 1 && samples < i->audio_samples - 1)
                 i->short_audio_packets++;
             if (sum > INT64_MAX - samples) {
                 ret = AVERROR_INVALIDDATA;
@@ -321,8 +369,13 @@ static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
         av_packet_unref(p);
     }
     av_packet_free(&p);
-    if (ret == AVERROR_EOF && count == i->audio_frames) {
-        i->audio_span = av_rescale_q(sum, (AVRational){1, a->codecpar->sample_rate}, AV_TIME_BASE_Q);
+    if (ret == AVERROR_EOF && i->head_boundary && video_count != i->frames) {
+        snprintf(detail, detail_size, "video packet count changed during head-boundary repair");
+        return AVERROR_INVALIDDATA;
+    }
+    if (ret == AVERROR_EOF && (!a || count == i->audio_frames)) {
+        i->audio_span = a ? av_rescale_q(sum, (AVRational){1, a->codecpar->sample_rate}, AV_TIME_BASE_Q) : 0;
+        i->audio_first_dts = a ? first : 0;
         return 0;
     }
     if (ret == AVERROR_EOF) {
@@ -332,7 +385,8 @@ static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
     return ret;
 }
 int ob_inspect_bframes(const char *path, int audio_index, char *report, size_t report_size, char *error, size_t error_size) {
-    Input input = {0};
+    // Video inspection must not reject a separately valid audio encoding/clock.
+    Input input = {.compatible = 1};
     Interrupt intr = {inspection_control, NULL};
     TimingCheck check;
     int ret = open_input(&input, path, audio_index, &intr);
@@ -341,13 +395,90 @@ int ob_inspect_bframes(const char *path, int audio_index, char *report, size_t r
     if (ret >= 0)
         snprintf(report, report_size,
                  "{\"status\":\"%s\",\"reason\":\"%s\",\"sampled_frames\":%d,\"b_frames\":%d,\"reordered_"
-                 "frames\":%d,\"pts_equals_dts\":%d,\"anomaly\":%s}",
+                 "frames\":%d,\"pts_equals_dts\":%d,\"anomaly\":%s,\"head_boundary\":%s}",
                  check.status, check.reason, check.sampled, check.b_frames, check.reordered, check.equal,
-                 check.anomaly ? "true" : "false");
+                 check.anomaly ? "true" : "false", check.repairable && input.head_boundary ? "true" : "false");
     else
         snprintf(error, error_size, "%s", av_err2str(ret));
     close_input(&input);
     return ret < 0 ? 1 : 0;
+}
+
+// Compatibility mode keeps the two presentation timelines independent. A coded
+// audio frame's sample count is not its container presentation duration. Accept
+// declared holds/gaps without closing them; reject ambiguous overlaps/resets.
+// No output exists until this full-file scan has completed.
+static int inspect_compatible_clock(Input *i, char *detail, size_t size, const char **kind) {
+    AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
+    AVPacket *p = av_packet_alloc();
+    if (!p) return AVERROR(ENOMEM);
+    int ret;
+    int64_t vn = 0, an = 0, previous = AV_NOPTS_VALUE, previous_end = AV_NOPTS_VALUE;
+    i->audio_end = INT64_MIN;
+    while ((ret = av_read_frame(i->f, p)) >= 0) {
+        if (p->stream_index == i->v) {
+            if (vn >= INT64_MAX / i->step - 4) {
+                *kind = "video_timing"; ret = AVERROR_INVALIDDATA; break;
+            }
+            int64_t expected = i->first_video_dts;
+            if (vn) expected += i->head_boundary ? i->head_step + (vn - 1) * i->step
+                : av_rescale_q(vn,av_inv_q(i->fps),v->time_base);
+            if (p->pts == AV_NOPTS_VALUE || p->pts != p->dts ||
+                llabs(p->dts - expected) > 1 || (i->frames > 0 && vn >= i->frames)) {
+                *kind = "video_timing";
+                snprintf(detail, size, "video clock changed at packet %lld (%.3f s); presentation order cannot be inferred safely", (long long)vn, vn * i->step * av_q2d(v->time_base));
+                ret = AVERROR_INVALIDDATA; break;
+            }
+            vn++;
+        } else if (a && p->stream_index == i->a) {
+            if (p->dts == AV_NOPTS_VALUE || p->pts != p->dts ||
+                (previous != AV_NOPTS_VALUE && p->dts <= previous)) {
+                *kind = "audio_ambiguous";
+                snprintf(detail, size, "audio timestamps reset/overlap at packet %lld; original sync is ambiguous", (long long)an);
+                ret = AVERROR_INVALIDDATA; break;
+            }
+            if (p->duration <= 0 || p->pts > INT64_MAX - p->duration) {
+                *kind = "audio_timing";
+                snprintf(detail, size, "audio duration unavailable at packet %lld (%.3f s)", (long long)an, p->pts * av_q2d(a->time_base));
+                ret = AVERROR_INVALIDDATA; break;
+            }
+            if (previous_end != AV_NOPTS_VALUE && p->dts < previous_end - 1) {
+                *kind = "audio_ambiguous";
+                snprintf(detail, size, "overlapping audio presentation intervals at packet %lld (%.3f s)", (long long)an, p->pts * av_q2d(a->time_base));
+                ret = AVERROR_INVALIDDATA; break;
+            }
+            if (previous_end != AV_NOPTS_VALUE && p->dts > previous_end + 1) i->audio_gaps++;
+            if (i->audio_samples > 0 && a->codecpar->sample_rate > 0) {
+                int64_t samples = av_rescale_q(p->duration, a->time_base, (AVRational){1, a->codecpar->sample_rate});
+                if (samples > i->audio_samples + 1) i->extended_audio_packets++;
+                else if (samples < i->audio_samples - 1) i->short_audio_packets++;
+            }
+            previous = p->dts; previous_end = p->pts + p->duration;
+            if (previous_end > i->audio_end) i->audio_end = previous_end;
+            an++;
+        }
+        av_packet_unref(p);
+    }
+    av_packet_free(&p);
+    if (ret != AVERROR_EOF) return ret;
+    // Some audio containers count PCM samples in nb_frames, not AVPackets.
+    // The measured packet count is authoritative and rechecked while writing.
+    if (!vn || (i->frames > 0 && vn != i->frames) || (a && !an)) {
+        *kind = "source_changed";
+        snprintf(detail, size, "media packet count changed or is incomplete during preflight");
+        return AVERROR_INVALIDDATA;
+    }
+    i->frames = vn; i->audio_frames = an;
+    if (a && i->audio_samples>0 && a->codecpar->sample_rate>0 && previous_end!=AV_NOPTS_VALUE) {
+        int64_t tail=av_rescale_q(previous_end-previous,a->time_base,(AVRational){1,a->codecpar->sample_rate});
+        if (tail<i->audio_samples-1 && i->short_audio_packets>0) i->short_audio_packets--;
+    }
+    i->span = i->video_shift + (i->head_boundary ? us(vn*i->step,v->time_base) : av_rescale_q(vn,av_inv_q(i->fps),AV_TIME_BASE_Q));
+    if (a && i->audio_end != INT64_MIN) {
+        int64_t end = us(i->audio_end, a->time_base) - i->origin;
+        if (end > i->span) i->span = end;
+    }
+    return 0;
 }
 
 int ob_direct_concat(int count, const char **paths, const int *audio_indices, const char *destination, int sar_num, int sar_den,
@@ -355,6 +486,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                      char *report, size_t report_size) {
     int ret = 0, header = 0, repaired = 0, detected = 0;
     const char *phase = "preflight";
+    const char *failure_kind = "io";
     char clock_detail[384] = "audio clock validation failed";
     Input *inputs = calloc(count, sizeof(*inputs));
     AVFormatContext *out = NULL;
@@ -367,25 +499,36 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
     AVIOContext *output_io = NULL;
     FileIO output_file = {-1, &intr};
     int64_t total = 0, total_packets = 0, written_v = 0, written_a = 0, short_audio_packets = 0;
+    int64_t extended_audio_packets = 0, audio_gaps = 0;
     if (!inputs || !packet || count < 1) {
         ret = AVERROR(EINVAL);
         goto done;
     }
     for (int j = 0; j < count; j++) {
         Input *i = &inputs[j];
+        i->compatible = !!(repair_bframes & 2);
         if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         i->fps = v->avg_frame_rate;
         i->frames = v->nb_frames;
         i->audio_frames = a ? a->nb_frames : 0;
-        if (v->duration == AV_NOPTS_VALUE || v->duration <= 0) {
+        if ((v->duration == AV_NOPTS_VALUE || v->duration <= 0) && !(i->compatible && (repair_bframes & 1))) {
             ret = AVERROR(ENOSYS);
             goto done;
         }
         i->span = us(v->duration, v->time_base);
         if (a && a->duration != AV_NOPTS_VALUE && us(a->duration, a->time_base) > i->span)
             i->span = us(a->duration, a->time_base);
+        if (i->compatible) {
+            int64_t vs = v->start_time == AV_NOPTS_VALUE ? 0 : us(v->start_time, v->time_base);
+            int64_t as = !a || a->start_time == AV_NOPTS_VALUE ? vs : us(a->start_time, a->time_base);
+            i->origin = as < vs ? as : vs;
+            i->video_shift = vs - i->origin;
+            i->span = i->video_shift + (v->duration == AV_NOPTS_VALUE ? 0 : us(v->duration, v->time_base));
+            if (a && a->duration != AV_NOPTS_VALUE && as - i->origin + us(a->duration, a->time_base) > i->span)
+                i->span = as - i->origin + us(a->duration, a->time_base);
+        }
         if (j) {
             Input *base = &inputs[0];
             AVCodecParameters *x = base->f->streams[base->v]->codecpar, *y = v->codecpar;
@@ -412,14 +555,24 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         if ((ret = inspect_timing(i, &check)) < 0)
             goto done;
         detected += check.anomaly;
-        i->repair = repair_bframes && check.repairable;
+        i->repair = (repair_bframes & 1) && check.repairable;
         // A known unsafe pattern must never be silently reported as repaired.
-        if (repair_bframes && check.anomaly && !check.repairable) {
+        if ((repair_bframes & 1) && check.anomaly && !check.repairable) {
+            failure_kind = !strcmp(check.reason, "audio") || !strcmp(check.reason, "duration") ? "audio_timing" : "video_timing";
+            phase = !strcmp(failure_kind, "audio_timing") ? "audio timeline requires compatibility handling" : "unsupported video presentation clock";
             ret = AVERROR_INVALIDDATA;
             goto done;
         }
         if (i->repair) {
-            if (a && (a->codecpar->codec_id != AV_CODEC_ID_AAC || i->audio_frames <= 0)) {
+            // Each edited head needs its own container priming/trim metadata.
+            // The Rust orchestration repairs such inputs individually before
+            // joining; do not overlap their negative AAC preroll here.
+            if (i->head_boundary && count != 1) {
+                phase = "edited heads require per-clip lossless preparation";
+                ret = AVERROR(ENOSYS);
+                goto done;
+            }
+            if (!i->compatible && a && (a->codecpar->codec_id != AV_CODEC_ID_AAC || i->audio_frames <= 0)) {
                 ret = AVERROR(ENOSYS);
                 goto done;
             }
@@ -428,16 +581,23 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                 goto done;
             v = i->f->streams[i->v];
             a = i->a >= 0 ? i->f->streams[i->a] : NULL;
-            if ((ret = inspect_audio_clock(i, clock_detail, sizeof(clock_detail))) < 0) {
+            if ((ret = i->compatible ? inspect_compatible_clock(i, clock_detail, sizeof(clock_detail), &failure_kind)
+                                     : inspect_audio_clock(i, clock_detail, sizeof(clock_detail))) < 0) {
                 phase = clock_detail;
+                if (!i->compatible && ret == AVERROR_INVALIDDATA)
+                    failure_kind = !strncmp(clock_detail,"video ",6) ? "video_timing" : "audio_timing";
                 goto done;
             }
             short_audio_packets += i->short_audio_packets;
+            extended_audio_packets += i->extended_audio_packets;
+            audio_gaps += i->audio_gaps;
             // Use the verified audio clock to spread tiny source tail differences
             // over the clip, rather than holding one frame at each junction.
-            i->span = av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
+            if (!i->compatible) {
+            i->span = i->head_boundary ? us(i->frames * i->step, v->time_base)
+                                       : av_rescale_q(i->frames, av_inv_q(i->fps), AV_TIME_BASE_Q);
             if (a) {
-                int64_t ad = i->audio_span;
+                int64_t ad = i->audio_span + (i->head_boundary ? us(i->audio_first_dts, a->time_base) : 0);
                 // Only reconcile a small tail/priming difference. Larger differences
                 // need an explicit edit, not an automatic change of playback speed.
                 if (llabs(ad - i->span) > 250000) {
@@ -446,6 +606,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                 }
                 if (ad > i->span)
                     i->span = ad;
+            }
             }
             repaired++;
         }
@@ -500,6 +661,10 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
     }
     ov->codecpar->codec_tag = 0;
     ov->time_base = (AVRational){1, 90000};
+    if (first->compatible || (first->repair && first->head_boundary))
+        ov->time_base = sv->time_base;
+    if (first->compatible && av_q2d(sv->time_base)>av_q2d(av_inv_q(first->fps))/50.)
+        ov->time_base=av_inv_q(first->fps);
     ov->sample_aspect_ratio = ov->codecpar->sample_aspect_ratio = (AVRational){sar_num, sar_den};
     av_dict_copy(&ov->metadata, sv->metadata, 0);
     AVStream *oa = NULL;
@@ -563,14 +728,21 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         av_dict_set(&options, "use_editlist", "1", 0);
         // FFmpeg 9 derives an LCM movie timescale by default; long chapter
         // samples can then overflow signed 32-bit duration even for normal films.
-        av_dict_set(&options, "movie_timescale", "1000", 0);
+        // Preserve sample-accurate edit-list tails in compatibility mode.
+        // A millisecond movie clock can silently trim e.g. 32 AAC samples.
+        AVStream *audio = first->a >= 0 ? first->f->streams[first->a] : NULL;
+        av_dict_set_int(&options, "movie_timescale", first->compatible && audio && audio->codecpar->sample_rate > 0
+                        ? audio->codecpar->sample_rate : 1000, 0);
     }
     if ((ret = file_open(&output_io, &output_file, destination, 1, &intr)) < 0)
         goto done;
     out->pb = output_io;
     out->flags |= AVFMT_FLAG_CUSTOM_IO;
-    if ((ret = avformat_write_header(out, &options)) < 0)
+    if ((ret = avformat_write_header(out, &options)) < 0) {
+        if (ret == AVERROR(EINVAL) || ret == AVERROR_PATCHWELCOME || ret == AVERROR_INVALIDDATA || ret == AVERROR_EXPERIMENTAL)
+            failure_kind = "container";
         goto done;
+    }
     header = 1;
     phase = "packets";
     offset = 0;
@@ -582,6 +754,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
         int64_t n = 0, an = 0, gop = 0, previous_dts = AV_NOPTS_VALUE;
         int64_t previous_audio_dts = AV_NOPTS_VALUE, previous_audio_duration = 0, audio_samples_written = 0;
+        int64_t written_audio_end = INT64_MIN;
         unsigned char *seen = NULL;
         if (i->repair) {
             seen = calloc((size_t)i->frames, 1);
@@ -612,7 +785,11 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
             if (packet->stream_index == i->v) {
                 if (i->repair) {
                     if (packet->pts == AV_NOPTS_VALUE || packet->pts != packet->dts ||
-                        (previous_dts != AV_NOPTS_VALUE && llabs(packet->dts - previous_dts - i->step) > 1)) {
+                        (i->head_boundary ? !valid_head_video_packet(i, packet, n) :
+                         (previous_dts != AV_NOPTS_VALUE && llabs(packet->dts - previous_dts - i->step) > 1))) {
+                        failure_kind = "video_timing";
+                        snprintf(clock_detail,sizeof(clock_detail),"video clock changed at packet %lld",(long long)n);
+                        phase = clock_detail;
                         ret = AVERROR_INVALIDDATA;
                         break;
                     }
@@ -629,14 +806,25 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                     if (parser->picture_structure != AV_PICTURE_STRUCTURE_FRAME ||
                         parser->output_picture_number < 0 || parser->output_picture_number % 2 ||
                         display >= i->frames || seen[display]) {
+                        failure_kind = "video_timing"; phase = "picture order is incomplete or ambiguous";
                         ret = AVERROR_INVALIDDATA;
                         break;
                     }
                     seen[display] = 1;
-                    packet->pts = offset + av_rescale(display, i->span, i->frames);
-                    packet->dts = offset + av_rescale(n - i->delay, i->span, i->frames);
-                    packet->duration =
-                        av_rescale(display + 1, i->span, i->frames) - av_rescale(display, i->span, i->frames);
+                    if (i->compatible || i->head_boundary) {
+                        // Normalize only the decode-only first-sample extension.
+                        // POC provides the visible frame order on the steady
+                        // source clock. Audio retains its original edit/preroll
+                        // timestamps; neither stream is stretched to fit the other.
+                        packet->pts = offset + i->video_shift + (i->head_boundary ? us(display*i->step,v->time_base) : av_rescale_q(display,av_inv_q(i->fps),AV_TIME_BASE_Q));
+                        packet->dts = offset + i->video_shift + (i->head_boundary ? us((n-i->delay)*i->step,v->time_base) : av_rescale_q(n-i->delay,av_inv_q(i->fps),AV_TIME_BASE_Q));
+                        packet->duration = i->head_boundary ? us(i->step,v->time_base) : av_rescale_q(display+1,av_inv_q(i->fps),AV_TIME_BASE_Q)-av_rescale_q(display,av_inv_q(i->fps),AV_TIME_BASE_Q);
+                    } else {
+                        packet->pts = offset + av_rescale(display, i->span, i->frames);
+                        packet->dts = offset + av_rescale(n - i->delay, i->span, i->frames);
+                        packet->duration =
+                            av_rescale(display + 1, i->span, i->frames) - av_rescale(display, i->span, i->frames);
+                    }
                     if (packet->pts < packet->dts) {
                         ret = AVERROR_INVALIDDATA;
                         break;
@@ -648,8 +836,8 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                         ret = AVERROR_INVALIDDATA;
                         break;
                     }
-                    packet->pts = offset + us(packet->pts - origin, v->time_base);
-                    packet->dts = offset + us(packet->dts - origin, v->time_base);
+                    packet->pts = offset + (i->compatible ? us(packet->pts, v->time_base) - i->origin : us(packet->pts - origin, v->time_base));
+                    packet->dts = offset + (i->compatible ? us(packet->dts, v->time_base) - i->origin : us(packet->dts - origin, v->time_base));
                     packet->duration = us(packet->duration, v->time_base);
                 }
                 if (aspect_filter) {
@@ -665,6 +853,21 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                 packet->stream_index = 0;
             } else if (a && packet->stream_index == i->a) {
                 if (i->repair) {
+                    if (i->compatible) {
+                        if (packet->dts == AV_NOPTS_VALUE || packet->pts != packet->dts || packet->duration <= 0 ||
+                            (previous_audio_dts != AV_NOPTS_VALUE && packet->dts <= previous_audio_dts) ||
+                            (previous_audio_dts != AV_NOPTS_VALUE && packet->dts < previous_audio_dts + previous_audio_duration - 1)) {
+                            failure_kind = "source_changed";
+                            phase = "audio timeline changed after preflight";
+                            ret = AVERROR_INVALIDDATA; break;
+                        }
+                        previous_audio_dts = packet->dts; previous_audio_duration = packet->duration;
+                        written_audio_end = packet->pts + packet->duration;
+                        packet->pts = us(packet->pts, a->time_base) - i->origin;
+                        packet->dts = us(packet->dts, a->time_base) - i->origin;
+                        packet->duration = us(packet->duration, a->time_base);
+                        an++;
+                    } else {
                     // Revalidate while writing in case the input changed after
                     // preflight. Continuous short packets keep their durations.
                     if (packet->dts == AV_NOPTS_VALUE || packet->pts != packet->dts) {
@@ -685,23 +888,36 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                     }
                     previous_audio_dts = packet->dts;
                     previous_audio_duration = samples;
-                    if (an == i->audio_frames - 1)
+                    if (an == i->audio_frames - 1 && !i->head_boundary)
                         samples = i->audio_samples;
-                    packet->pts = packet->dts = us(audio_samples_written, (AVRational){1, a->codecpar->sample_rate});
+                    if (i->head_boundary) {
+                        packet->pts = packet->dts = us(packet->dts, a->time_base);
+                    } else
+                        packet->pts = packet->dts = us(audio_samples_written, (AVRational){1, a->codecpar->sample_rate});
                     packet->duration = us(samples, (AVRational){1, a->codecpar->sample_rate});
                     audio_samples_written += samples;
                     an++;
+                    }
                 } else {
                     int64_t origin = a->start_time == AV_NOPTS_VALUE ? 0 : a->start_time;
                     if (packet->pts == AV_NOPTS_VALUE || packet->dts == AV_NOPTS_VALUE) {
                         ret = AVERROR_INVALIDDATA;
                         break;
                     }
-                    packet->pts = us(packet->pts - origin, a->time_base);
-                    packet->dts = us(packet->dts - origin, a->time_base);
+                    packet->pts = i->compatible ? us(packet->pts, a->time_base) - i->origin : us(packet->pts - origin, a->time_base);
+                    packet->dts = i->compatible ? us(packet->dts, a->time_base) - i->origin : us(packet->dts - origin, a->time_base);
                     packet->duration = us(packet->duration, a->time_base);
                     // Per-file AAC priming packets are outside its presentation timeline.
-                    if (j && packet->pts < 0) {
+                    if (j && packet->pts < 0 && packet->pts + packet->duration > 0) {
+                        // A packet straddling the clip's edit boundary contains
+                        // audible samples. Dropping it would lose audio; keeping
+                        // it verbatim would overlap the preceding clip. MP4
+                        // cannot represent a new per-packet decoder trim here.
+                        failure_kind = "audio_timing";
+                        phase = "partially trimmed audio preroll at join requires audio compatibility encoding";
+                        ret = AVERROR_INVALIDDATA; break;
+                    }
+                    if (j && packet->pts + packet->duration <= 0) {
                         av_packet_unref(packet);
                         continue;
                     }
@@ -731,7 +947,10 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
             ret = 0;
         if (!ret && i->repair && (n != i->frames || (a && an != i->audio_frames)))
             ret = AVERROR_INVALIDDATA;
-        if (!ret && i->repair && a &&
+        if (!ret && i->repair && i->compatible && a && written_audio_end != i->audio_end) {
+            failure_kind = "source_changed"; phase = "audio timeline changed after preflight"; ret = AVERROR_INVALIDDATA;
+        }
+        if (!ret && i->repair && !i->compatible && a &&
             us(audio_samples_written, (AVRational){1, a->codecpar->sample_rate}) != i->audio_span) {
             phase = "audio clock changed after preflight; source may have been modified";
             ret = AVERROR_INVALIDDATA;
@@ -759,14 +978,17 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         snprintf(report, report_size,
                  "{\"route\":\"direct-remux\",\"repaired_timestamp_files\":%d,\"detected_timestamp_files\":%"
                  "d,\"video_packets\":%lld,\"audio_"
-                 "packets\":%lld,\"chapters\":%u,\"duration_us\":%lld,\"short_audio_packets\":%lld}",
+                 "packets\":%lld,\"chapters\":%u,\"duration_us\":%lld,\"short_audio_packets\":%lld,\"head_boundary_files\":%d,\"audio_timeline_preserved\":%s,\"extended_audio_packets\":%lld,\"audio_gaps\":%lld}",
                  repaired, detected, (long long)written_v, (long long)written_a, out->nb_chapters,
-                 (long long)total, (long long)short_audio_packets);
+                 (long long)total, (long long)short_audio_packets, count == 1 && first->repair && first->head_boundary,
+                 first->compatible ? "true" : "false", (long long)extended_audio_packets, (long long)audio_gaps);
         control(opaque, 1);
     }
 done:
-    if (ret < 0)
+    if (ret < 0) {
         snprintf(error, error_size, "%s: %s", phase, av_err2str(ret));
+        snprintf(report, report_size, "{\"failure_kind\":\"%s\"}", failure_kind);
+    }
     if (parser)
         av_parser_close(parser);
     avcodec_free_context(&codec);
