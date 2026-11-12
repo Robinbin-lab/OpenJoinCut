@@ -1,8 +1,9 @@
 //! Explicit APFS synthetic regression. No private media and no NTFS writes.
+mod support;
 use openjoincut_engine::{batch::{self, Input, Settings}, CancelToken, Hardware};
 use std::{path::{Path,PathBuf},process::Command};
 fn run(bin:&str,args:&[&str])->Vec<u8>{let o=Command::new(bin).args(args).output().unwrap();assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));o.stdout}
-fn root()->PathBuf{let b=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("explicit APFS test root"));openjoincut_engine::fs_policy::ensure_mutation_allowed(&b).unwrap();let r=b.join(format!("integrity-{}",openjoincut_engine::control::nonce()));std::fs::create_dir(&r).unwrap();r}
+fn root()->PathBuf{let b=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("explicit APFS test root"));support::require_apfs(&b).unwrap();let r=b.join(format!("integrity-{}",openjoincut_engine::control::nonce()));std::fs::create_dir(&r).unwrap();r}
 fn input(r:&Path)->PathBuf{let p=r.join("clean error name.mp4");run("ffmpeg",&["-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=4","-f","lavfi","-i","sine=f=440:r=48000:d=4","-c:v","libx264","-preset","ultrafast","-threads","2","-g","30","-bf","2","-c:a","aac","-shortest",p.to_str().unwrap()]);p}
 fn damaged(p:&Path,out:&Path,video:bool,audio:bool){let data=run("ffprobe",&["-v","error","-show_packets","-of","json",p.to_str().unwrap()]);let v:serde_json::Value=serde_json::from_slice(&data).unwrap();let mut bytes=std::fs::read(p).unwrap();for (yes,kind) in [(video,"video"),(audio,"audio")]{if !yes{continue;}let packet=v["packets"].as_array().unwrap().iter().find(|p|p["codec_type"]==kind&&p["pts_time"].as_str().unwrap().parse::<f64>().unwrap()>2.1).unwrap();let pos=packet["pos"].as_str().unwrap().parse::<usize>().unwrap();let size=packet["size"].as_str().unwrap().parse::<usize>().unwrap();if kind=="video"{bytes[pos..pos+4].copy_from_slice(&[0x7f,0xff,0xff,0xff]);}else{bytes[pos..pos+size].fill(0xff);}}
 std::fs::write(out,bytes).unwrap();}

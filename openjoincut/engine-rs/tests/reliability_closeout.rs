@@ -1,7 +1,8 @@
 //! Targeted APFS-only execution evidence for P0-A/B/C. Synthetic media only.
+mod support;
 use std::{path::{Path,PathBuf},process::Command,collections::HashMap};
 use openjoincut_engine::{self as engine,probe,Hardware,Mode,MergeOptions,CancelToken,cut::{CutOptions,Segment},timeline::{TimelineOptions,TimelineItem}};
-fn root()->PathBuf{let base=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("isolated test root"));engine::fs_policy::ensure_mutation_allowed(&base).unwrap();let p=base.join(format!("closeout-{}",engine::control::nonce()));std::fs::create_dir(&p).unwrap();p}
+fn root()->PathBuf{let base=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("isolated test root"));support::require_apfs(&base).unwrap();let p=base.join(format!("closeout-{}",engine::control::nonce()));std::fs::create_dir(&p).unwrap();p}
 fn clip(r:&Path)->PathBuf{let p=r.join("source [error] name.mp4");let o=Command::new("ffmpeg").args(["-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=3","-f","lavfi","-i","sine=f=440:r=48000:d=3","-c:v","libx264","-threads","2","-preset","ultrafast","-g","30","-bf","0","-c:a","aac","-ac","2",p.to_str().unwrap()]).output().unwrap();assert!(o.status.success());p}
 fn clean(p:&Path){for e in std::fs::read_dir(p).unwrap(){let p=e.unwrap().path();if p.is_dir()&&!p.is_symlink(){clean(&p)}else{std::fs::remove_file(p).unwrap();}}std::fs::remove_dir(p).unwrap();}
 #[cfg(unix)]fn wrapper(r:&Path,mode:&str)->String{use std::os::unix::{fs::PermissionsExt,fs::symlink};let d=r.join(mode);std::fs::create_dir(&d).unwrap();let bin=Command::new("/usr/bin/which").arg("ffmpeg").output().unwrap();let bin=String::from_utf8(bin.stdout).unwrap().trim().to_string();let probe=Path::new(&bin).with_file_name("ffprobe");symlink(probe,d.join("ffprobe")).unwrap();

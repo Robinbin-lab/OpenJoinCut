@@ -383,7 +383,7 @@
       <button type="button" role="tab" id="prefTabOutput" data-pref-tab="output" aria-controls="prefOutput" aria-selected="false" tabindex="-1">默认输出</button>
       <button type="button" role="tab" id="prefTabFast" data-pref-tab="fast" aria-controls="prefFast" aria-selected="false" tabindex="-1">高速模式</button>
     </div>
-    <div class="preferences-content"><p class="pref-note">本机 Agent 控制为可选入口；SSD 中转暂停验收，当前 Mac 版本仅支持 APFS 输出</p>
+    <div class="preferences-content"><p class="pref-note">本机 Agent 控制为可选入口；SSD 中转暂停验收；普通直接输出按目录权限与文件系统实际保存能力处理</p>
       <section id="prefGeneral" role="tabpanel" aria-labelledby="prefTabGeneral" data-pref-panel="general">
         <fieldset><legend>操作提醒</legend>
           <div class="pref-group"><h3>可选 SSD 中转</h3><div class="frow"><label>默认工作目录 A</label><input id="prefSSDWorkDir" readonly placeholder="未设置"><button type="button" class="btn-mini" id="prefSSDBrowse">选择…</button></div><select id="prefSSDVerify"><option value="quick">快速校验</option><option value="sha256">SHA-256 一致性</option><option value="decode">摘要 + 完整解码</option></select><p class="pref-note">仅保存默认目录和校验强度，不会自动启用中转。每次任务可选择直接处理或中转。</p></div><label><input type="checkbox" id="prefAgent"> 启用本机 Agent 控制（可选，仅当前用户）</label><label class="pref-check"><input type="checkbox" id="prefOverwrite">覆盖同名输出文件前提醒</label>

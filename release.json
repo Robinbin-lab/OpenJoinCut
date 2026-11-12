@@ -1,6 +1,6 @@
 {
   "product": "OpenJoinCut",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "build": 23,
   "channel": "stable",
   "minimum_macos": "27.0",

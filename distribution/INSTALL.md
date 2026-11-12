@@ -8,7 +8,7 @@
 
 ## 安装
 
-1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.3.0-macos-arm64.dmg`。
+1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.3.1-macos-arm64.dmg`。
 2. 可使用 `shasum -a 256 文件名` 与同一 Release 的 `SHA256SUMS.txt` 核对完整性。
    校验和用于核对下载完整性，不能替代 Apple 开发者身份签名。
 3. 打开 DMG，把 `OpenJoinCut.app` 拖入 Applications。
@@ -30,7 +30,7 @@
 
 ## 已知限制
 
-当前 Mac 版仅允许 APFS 输出；NTFS 和其他文件系统输出被安全阻断，SSD 中转尚未验收。
+普通直接输出支持按文件系统实际权限与保存能力执行，包括 NTFS；不会因文件系统名称而封禁。SSD 中转尚未验收，保持原有限制。本轮只在 APFS 回归，没有重新验证 NTFS 驱动安全性。
 通用成品全片解码不是正常产品流程；基础检查通过不代表已发现全部潜在码流或画质缺陷。
 
 本次是在 macOS 27.2 上完成测试，并通过禁止 Homebrew 读取的运行隔离验证；

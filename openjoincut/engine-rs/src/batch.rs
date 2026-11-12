@@ -165,9 +165,9 @@ pub fn check_read_only(ffmpeg:&str,inputs:&[Input],settings:&Settings,stamp:&str
     validate_commands(ffmpeg,inputs,settings,hardware,&jobs).map_err(|message|CheckError{code:2,kind:"ENCODING_PARAMETERS",message,jobs:vec![]})?;
     let budget=execution_check(inputs,settings,&jobs).map_err(CheckError::filesystem)?;
     let checks:Vec<_>=jobs.iter().filter(|j|j.status=="pending").map(|j|crate::output::read_only_preflight(&j.output).map_err(|e|CheckError::filesystem(e.to_string()))).collect::<Result<_,_>>()?;
-    let work_allowed=if settings.execution.enabled(){crate::fs_policy::execution_allowed(&crate::fs_policy::filesystem(Path::new(&settings.execution.work_dir)).map_err(CheckError::filesystem)?)}else{true};
+    let work_allowed=if settings.execution.enabled(){crate::fs_policy::staging_filesystem_allowed(&crate::fs_policy::filesystem(Path::new(&settings.execution.work_dir)).map_err(CheckError::filesystem)?)}else{true};
     let execution_allowed=work_allowed&&checks.iter().all(|c|c.execution_allowed);
-    Ok(serde_json::json!({"read_only":true,"executed":false,"write_probe_performed":false,"hardware_probe_performed":false,"hardware_runtime_verified":settings.hw=="cpu"||cached_hardware.is_some(),"execution_allowed":execution_allowed,"write_policy":if cfg!(target_os="macos"){"APFS-only test branch"}else{"platform-native; not tested this round"},"save_capability":"metadata-only; actual save is not guaranteed","execution_budget":budget,"output_checks":checks,"inputs":inputs,"settings":settings,"jobs":jobs}))
+    Ok(serde_json::json!({"read_only":true,"executed":false,"write_probe_performed":false,"hardware_probe_performed":false,"hardware_runtime_verified":settings.hw=="cpu"||cached_hardware.is_some(),"execution_allowed":execution_allowed,"write_policy":"filesystem permissions and exclusive non-overwrite save; staging remains restricted","save_capability":"metadata-only; actual save is not guaranteed","execution_budget":budget,"output_checks":checks,"inputs":inputs,"settings":settings,"jobs":jobs}))
 }
 pub fn recover_after_interruption(job:&mut Job){
  if ["full_decode","output_check"].contains(&job.stage.as_str())&&!job.retained_output.is_empty(){job.status="review_required".into();job.error="旧版校验中断的成片已保留；本版已移除通用全片校验，不自动提交旧成片，请人工复核".into();return;}

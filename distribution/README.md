@@ -4,14 +4,14 @@
   <p><strong>在本机完成视频截取、分割与拼接。</strong></p>
   <p>优先无损处理，需要时再编码；用工程保存每一次编辑。</p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.0">下载 Mac 版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.1">下载 Mac 版</a> · <a href="docs/INSTALL.md">安装说明</a> · <a href="#快速使用">快速使用</a> · <a href="#开发与构建">开发与构建</a></p>
 </div>
 
-## 0.3.0 · Build23
+## 0.3.1 · Build23 修订版
 
-本轮短片回归：222 项引擎/CLI 测试、33 项应用测试及 70 组真实 WKWebView 检查通过；另以无 QA 候选执行 CLI 控制与外部成片解码。不代表另一台干净 Mac、NTFS 或 Windows 已通过。
+本轮短片回归：223 项引擎/CLI 测试、33 项应用测试及 70 组真实 WKWebView 检查通过；另以无 QA 候选执行 CLI 控制与外部成片解码。不代表另一台干净 Mac、NTFS 或 Windows 已通过。
 
-独立/批量转码、可选本机 CLI、基础输出检查和诊断现已加入。批量设置可选择“跳过预检明确不支持的文件”（默认关闭并记住 GUI 选择）；权限、空间、读取和全局错误不跳过，运行中源损坏仍隔离。**当前 Mac 版本仅允许 APFS 输出，NTFS 及其他文件系统输出被安全阻断；SSD 中转未验收。** 基础检查不等于全片完整性认证。
+独立/批量转码、可选本机 CLI、基础输出检查和诊断现已加入。批量设置可选择“跳过预检明确不支持的文件”（默认关闭并记住 GUI 选择）；权限、空间、读取和全局错误不跳过，运行中源损坏仍隔离。**普通直接输出不再按 NTFS 或其他文件系统名称封禁；仍检查权限、空间和实际保存能力。SSD 中转未验收，保持原有限制。NTFS 实盘写入未在本轮复测。** 基础检查不等于全片完整性认证。
 
 ## OpenJoinCut 是什么？
 
@@ -25,7 +25,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 版本 | **0.3.0 · Build23**：精简导出界面；增加 H.265 硬件均衡方案；智能模式按首视频或指定素材统一规格 |
+| 版本 | **0.3.1 · Build23**：精简导出界面；增加 H.265 硬件均衡方案；智能模式按首视频或指定素材统一规格 |
 | 发行平台 | **Apple Silicon Mac（M 系列），macOS 27.0+** |
 | 安装方式 | DMG 或 ZIP；随包包含 FFmpeg、libmpv 和所需原生依赖 |
 | 用户依赖 | 无需安装 Homebrew、Rust 或其他开发工具 |
@@ -33,7 +33,7 @@ OpenJoinCut 是一个开源桌面视频工具，专注于三件常见的事：**
 | 语言 | 应用界面目前为简体中文；项目介绍提供中英文 |
 | 其他平台 | 尚无本次版本的 Intel Mac、旧版 macOS 或经过验证的 Windows 安装包 |
 
-从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.0) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
+从 [Release](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.1) 下载 DMG，将 `OpenJoinCut.app` 拖入 Applications；也可解压 ZIP 安装。首次打开如被 macOS 拦截，请先确认下载来源，再按 [安装说明](docs/INSTALL.md) 在“系统设置 → 隐私与安全性”中选择“仍要打开”。受组织管理的设备可能不允许此操作。
 
 发行页同时提供 `SHA256SUMS.txt` 和对应源码包。不要通过关闭系统的全局安全保护来安装。
 

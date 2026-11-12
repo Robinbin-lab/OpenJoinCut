@@ -1,3 +1,15 @@
+# OpenJoinCut 0.3.1 · Build23 修订版
+
+- 移除误带入正式版的普通输出 APFS 白名单，恢复 NTFS 等文件系统的正常直接输出入口；仍检查目录权限、空间、同名保护和实际保存错误。
+- 保留显式有限清理、输出所有权、异常成片保留和仅重试保存；未恢复隐式递归删除。
+- SSD 中转未验收，保留非 APFS 工作、回传和清理限制；CLI 中转仍冻结。
+- 本轮仅用 APFS 合成短片回归，NTFS 实盘写入未复测，不宣称驱动风险已修复。Mac 包仍为 ad-hoc 签名，未公证。
+
+- Remove the accidental APFS-only restriction from ordinary direct output, including NTFS. Permission, space, collision and actual save errors remain enforced.
+- Preserve explicit bounded cleanup, ownership checks, retained outputs and save-only retry; no implicit recursive deletion.
+- SSD staging remains unaccepted: non-APFS staging/return/cleanup restrictions and CLI staging freeze remain.
+- Regression uses synthetic APFS media only; live NTFS writes and driver safety are not newly certified. Ad-hoc signed, not notarized.
+
 # OpenJoinCut 0.3.0 · Build23
 
 - 增加可选的批量预检不支持文件跳过；默认关闭，GUI 记住选择，工程与 CLI JSON 使用 `skip_unsupported`。

@@ -1,4 +1,5 @@
-//! Temporary restriction for this review branch: macOS mutations are APFS-only.
+//! Ordinary output follows actual permissions and exclusive-save capabilities.
+//! APFS-only policy applies to unaccepted SSD staging, not normal product output.
 //! Filesystem discovery never writes a probe file or attempts a mount change.
 use std::path::{Path, PathBuf};
 
@@ -43,25 +44,41 @@ pub(crate) fn filesystem(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Resolve the path without performing a write probe. Filesystem names are not
+/// an ordinary-output denylist; actual permission/save errors remain authoritative.
 pub fn ensure_mutation_allowed(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    if filesystem(path)? != "apfs" {
-        return Err("本测试分支仅允许在 APFS 上写入和清理；NTFS 及其他文件系统的输出暂时阻断，未执行写入探测".into());
+    existing_parent(path)?;
+    Ok(())
+}
+
+pub(crate) fn execution_allowed(_filesystem: &str) -> bool { true }
+
+pub(crate) fn staging_filesystem_allowed(filesystem: &str) -> bool {
+    !cfg!(target_os="macos") || filesystem=="apfs"
+}
+/// Retain the old staging restriction without blocking ordinary direct output.
+pub(crate) fn ensure_staging_allowed(path:&Path)->Result<(),String>{
+    if !staging_filesystem_allowed(&filesystem(path)?) {
+        return Err("SSD 中转的非 APFS 工作、回传和清理尚未验收，保持暂停；普通直接输出不受此中转限制".into());
     }
     Ok(())
 }
 
-pub(crate) fn execution_allowed(filesystem: &str) -> bool {
-    !cfg!(target_os = "macos") || filesystem == "apfs"
-}
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     #[test]
-    fn policy_checks_names_without_probing_other_volumes() {
-        assert!(super::execution_allowed("apfs"));
-        for name in ["ntfs", "ufsd_NTFS", "fskit", "exfat", "unknown"] {
-            assert!(!super::execution_allowed(name));
+    fn ordinary_output_is_not_denied_by_filesystem_name() {
+        for name in ["apfs","ntfs","ufsd_NTFS","fskit","exfat","unknown"] {
+            assert!(super::execution_allowed(name));
+        }
+    }
+    #[test]
+    fn staging_keeps_its_previous_scope() {
+        assert!(super::staging_filesystem_allowed("apfs"));
+        if cfg!(target_os="macos") {
+            for name in ["ntfs","ufsd_NTFS","fskit","exfat","unknown"] {
+                assert!(!super::staging_filesystem_allowed(name));
+            }
         }
     }
 }

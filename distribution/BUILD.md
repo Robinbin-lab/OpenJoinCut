@@ -63,7 +63,7 @@ python3 script/archive_sources.py
 The App must already be running. Enable 本机 Agent 控制 in Settings. The optional client is inside `OpenJoinCut.app/Contents/MacOS/openjoincut-cli`; no global command is installed. It controls independent/batch transcoding only.
 
 ```json
-{"inputs":[{"path":"/absolute/path/input.mp4"}],"settings":{"preset":"balanced-hevc","codec":"hevc","hw":"auto","folder":"/absolute/path/apfs-output","skip_unsupported":false},"replace_workspace":false}
+{"inputs":[{"path":"/absolute/path/input.mp4"}],"settings":{"preset":"balanced-hevc","codec":"hevc","hw":"auto","folder":"/absolute/path/output","skip_unsupported":false},"replace_workspace":false}
 ```
 
 ```sh
@@ -78,3 +78,5 @@ CLI="/Applications/OpenJoinCut.app/Contents/MacOS/openjoincut-cli"
 ```
 
 `check` does not write to media/output directories or test an encoder. Success means a metadata-only plan, not guaranteed runtime success. A successful submit/status response does not certify task success; inspect `state`, `result_code` and every `jobs[].status/error/warnings`. Explicit unsupported preflight skips use `skipped` with `stage: preflight_unsupported`; they are not completed media. `continue_on_error` governs runtime per-file failures, not preflight acceptance. `skip_unsupported` never skips operational errors. `source_damaged`, `output_invalid` and `review_required` outputs are withheld and cannot be promoted with save-only retry. All-unsupported plans return `PLAN_FAILED` without a task. Paths are explicit; no chooser is opened. Same request ID with identical parameters is idempotent. Use `--config-dir /absolute/isolated/config` only for a matching explicitly isolated App instance. No remote port or automatic App launch is provided.
+
+Since 0.3.1, ordinary direct output has no filesystem-name whitelist. Permissions, free space and actual exclusive-save capabilities still apply. Development tests remain APFS-only; SSD staging retains its previous restrictions. Live NTFS writes were not retested for this revision.

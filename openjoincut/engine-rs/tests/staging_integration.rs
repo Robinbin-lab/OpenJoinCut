@@ -1,3 +1,4 @@
+mod support;
 use openjoincut_engine::{
     batch::{self, Input, Settings},
     probe::{self},
@@ -21,7 +22,7 @@ struct Fixture {
 }
 fn cleanup_fixture(f: Fixture) {
     for directory in [&f.root, &f.work] {
-        openjoincut_engine::fs_policy::ensure_mutation_allowed(directory)
+        support::require_apfs(directory)
             .expect("test cleanup is APFS-only");
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -38,9 +39,9 @@ fn fixture(name: &str) -> Fixture {
     let a = std::env::var_os("OPENJOINCUT_SSD_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    openjoincut_engine::fs_policy::ensure_mutation_allowed(&base)
+    support::require_apfs(&base)
         .expect("test input/output root is APFS-only");
-    openjoincut_engine::fs_policy::ensure_mutation_allowed(&a)
+    support::require_apfs(&a)
         .expect("test work root is APFS-only");
     let id = format!(
         "{name}-{}-{}",

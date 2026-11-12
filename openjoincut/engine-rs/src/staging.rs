@@ -263,6 +263,7 @@ pub fn budget(
     if !execution.enabled() {
         return Ok(Budget::default());
     }
+    crate::fs_policy::ensure_staging_allowed(Path::new(&execution.work_dir))?;
     let a = std::fs::canonicalize(&execution.work_dir).map_err(|e| e.to_string())?;
     if !a.is_dir() || reserved(&a) {
         return Err("工作目录 A 必须是现有目录，且不能位于其他中转任务内".into());
@@ -280,6 +281,7 @@ pub fn budget(
         sizes.push(meta.len());
     }
     for p in destinations {
+        crate::fs_policy::ensure_staging_allowed(Path::new(p).parent().unwrap_or(Path::new(".")))?;
         let b = absolute_future(Path::new(p))?;
         if reserved(&b) {
             return Err("最终成片不能输出到会被清理的中转任务子目录".into());
@@ -704,6 +706,8 @@ impl Task {
                 "中转尚未完成编码；可清理未完成副本后重新处理，不能将部分文件当作成片",
             ));
         }
+        crate::fs_policy::ensure_staging_allowed(Path::new(&self.record.root)).map_err(io)?;
+        for out in &self.record.outputs { crate::fs_policy::ensure_staging_allowed(Path::new(&out.destination).parent().unwrap_or(Path::new("."))).map_err(io)?; }
         let start = Instant::now();
         let mut copy_ms = 0;
         let mut verify_ms = 0;
@@ -859,7 +863,7 @@ impl Task {
     }
     pub fn cleanup(&mut self) -> Result<(), MergeError> {
         let root = Path::new(&self.record.root);
-        crate::fs_policy::ensure_mutation_allowed(root).map_err(io)?;
+        crate::fs_policy::ensure_staging_allowed(root).map_err(io)?;
         let validated = Self::resume(&self.record_path())?;
         if validated.record.id != self.record.id {
             return Err(io("中转身份不符，未清理"));

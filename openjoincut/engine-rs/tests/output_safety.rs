@@ -1,4 +1,5 @@
 //! APFS-only regression for publication cleanup and the CLI's read-only check service.
+mod support;
 use openjoincut_engine::{
     batch::{self, Input, Settings},
     staging::{Execution, Task},
@@ -12,7 +13,7 @@ fn root(name: &str) -> PathBuf {
     let base = PathBuf::from(
         std::env::var_os("OPENJOINCUT_TEST_DIR").expect("explicit APFS test root is required"),
     );
-    openjoincut_engine::fs_policy::ensure_mutation_allowed(&base).expect("APFS test root required");
+    support::require_apfs(&base).expect("APFS test root required");
     let p = base.join(format!("{name}-{}", openjoincut_engine::control::nonce()));
     std::fs::create_dir(&p).unwrap();
     p

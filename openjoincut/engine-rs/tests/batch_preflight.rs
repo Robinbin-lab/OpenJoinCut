@@ -1,11 +1,12 @@
 //! Build23: opt-in unsupported-input skips, with operational errors still fatal.
+mod support;
 use openjoincut_engine::{batch::{self,Input,Settings},CancelToken,Hardware};
 use std::{path::{Path,PathBuf},process::Command};
 fn ff(a:&[&str]){let o=Command::new("ffmpeg").args(a).output().unwrap();assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));}
 fn inputs(paths:&[PathBuf])->Vec<Input>{paths.iter().map(|p|Input{path:p.to_string_lossy().into(),source:Default::default()}).collect()}
 #[test]
 fn unsupported_skip_is_opt_in_nonempty_readonly_and_never_skips_operational_errors(){
- let base=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("isolated APFS test root"));openjoincut_engine::fs_policy::ensure_mutation_allowed(&base).unwrap();let r=base.join(format!("preflight-{}",openjoincut_engine::control::nonce()));std::fs::create_dir(&r).unwrap();let clean=r.join("Healthy.mp4");let bad=r.join("Unsupported clock.mp4");let out=r.join("output");std::fs::create_dir(&out).unwrap();
+ let base=PathBuf::from(std::env::var_os("OPENJOINCUT_TEST_DIR").expect("isolated APFS test root"));support::require_apfs(&base).unwrap();let r=base.join(format!("preflight-{}",openjoincut_engine::control::nonce()));std::fs::create_dir(&r).unwrap();let clean=r.join("Healthy.mp4");let bad=r.join("Unsupported clock.mp4");let out=r.join("output");std::fs::create_dir(&out).unwrap();
  ff(&["-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=4","-f","lavfi","-i","sine=f=440:r=48000:d=4","-c:v","libx264","-threads","2","-preset","ultrafast","-bf","2","-g","30","-c:a","aac",clean.to_str().unwrap()]);
  ff(&["-v","error","-i",clean.to_str().unwrap(),"-map","0","-c","copy","-bsf:v","setts=pts='DTS+gte(N,30)*128':dts='DTS+gte(N,30)*128'",bad.to_str().unwrap()]);
  let original=std::fs::read(&clean).unwrap();let bad_original=std::fs::read(&bad).unwrap();let all=inputs(&[bad.clone(),clean.clone()]);let mut s=Settings{preset:"custom".into(),codec:"h264".into(),hw:"cpu".into(),threads:Some(2),skip_target:false,folder:out.to_string_lossy().into(),..Default::default()};
