@@ -1,8 +1,9 @@
-// Feather Icons 4.29.2 (MIT). See ../licenses/feather-icons.txt.
+// Feather Icons 4.29.2 (MIT), with an original MIT merge glyph. See ../licenses/feather-icons.txt.
 const ICONS = {
+  "transcode": "<polygon points=\"12 2 2 7 12 12 22 7 12 2\"></polygon><polyline points=\"2 17 12 22 22 17\"></polyline><polyline points=\"2 12 12 17 22 12\"></polyline>",
   "home": "<path d=\"M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"></path><polyline points=\"9 22 9 12 15 12 15 22\"></polyline>",
   "cut": "<circle cx=\"6\" cy=\"6\" r=\"3\"></circle><circle cx=\"6\" cy=\"18\" r=\"3\"></circle><line x1=\"20\" y1=\"4\" x2=\"8.12\" y2=\"15.88\"></line><line x1=\"14.47\" y1=\"14.48\" x2=\"20\" y2=\"20\"></line><line x1=\"8.12\" y1=\"8.12\" x2=\"12\" y2=\"12\"></line>",
-  "join": "<polygon points=\"12 2 2 7 12 12 22 7 12 2\"></polygon><polyline points=\"2 17 12 22 22 17\"></polyline><polyline points=\"2 12 12 17 22 12\"></polyline>",
+  "join": '<rect x="2" y="3" width="5" height="5" rx="1"></rect><rect x="2" y="16" width="5" height="5" rx="1"></rect><path d="M7 5.5h2a4 4 0 0 1 4 4v5a4 4 0 0 1-4 4H7M13 12h9"></path><polyline points="18 8 22 12 18 16"></polyline>',
   "split": "<path d=\"M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7m0-18H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7m0-18v18\"></path>",
   "folder": "<path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"></path>",
   "plus": "<line x1=\"12\" y1=\"5\" x2=\"12\" y2=\"19\"></line><line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\"></line>",
@@ -32,12 +33,12 @@ function iconSvg(name) {
 }
 function setIcon(el, name) { el.innerHTML = iconSvg(name); }
 function initIcons() {
-  const controls = {btnHome:"menu",tbFolder:"folder",railHome:"home",railCut:"cut",railJoin:"join",btnSettings:"settings",btnSelAll:"menu",btnClearAll:"trash",btnSnap:"camera",btnFirst:"previous",btnLast:"next",btnPlay:"play",btnStop:"stop",btnMute:"volume",segPrev:"previous",segNext:"next",segPlay:"play",segStop:"stop",dlgClose:"close",movePrev:"left",moveNext:"right",btnFrameBack:"left",btnFrameNext:"right"};
+  const controls = {btnHome:"menu",tbFolder:"folder",railHome:"home",railCut:"cut",railJoin:"join",railTranscode:"transcode",btnSettings:"settings",btnSelAll:"menu",btnClearAll:"trash",btnSnap:"camera",btnFirst:"previous",btnLast:"next",btnPlay:"play",btnStop:"stop",btnMute:"volume",segPrev:"previous",segNext:"next",segPlay:"play",segStop:"stop",dlgClose:"close",movePrev:"left",moveNext:"right",btnFrameBack:"left",btnFrameNext:"right"};
   for (const [id, name] of Object.entries(controls)) {
     const el = $(id); setIcon(el,name);
     el.setAttribute("aria-label", el.title || ({dlgClose:"关闭"}[id]) || name);
   }
-  for (const [id,name] of [["modeCut","cut"],["modeJoin","join"]]) setIcon($(id).querySelector(".ic"),name);
+  for (const [id,name] of [["modeCut","cut"],["modeJoin","join"],["modeTranscode","transcode"]]) setIcon($(id).querySelector(".ic"),name);
   document.querySelectorAll(".step .ic").forEach((el,i) => setIcon(el,["folder","plus","check"][i]));
   for (const [id,label] of [["btnOpen","打开视频"],["btnAddMore","添加视频"]]) $(id).innerHTML = iconSvg(id === "btnOpen" ? "folder" : "plus") + `<span>${label}</span>`;
   if (isMac) {

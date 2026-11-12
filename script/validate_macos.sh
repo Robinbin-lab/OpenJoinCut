@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/script/env.sh"
 QA="${OPENJOINCUT_QA_DIR:-$ROOT/artifacts/macos-smoke}"
-mkdir -p "$QA"
+mkdir -p "$QA" "$QA/ssd-work" "$QA/config/agent-control"
 if [[ -f "$ROOT/docs/handoff-sha256.json" && -d "$ROOT/openbandicut-handoff-2026.11.04" ]]; then python3 "$ROOT/script/verify_handoff.py"; fi
 ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=640x360:r=30:d=4' \
   -f lavfi -i 'sine=f=440:r=48000:d=4' -c:v libx264 -preset fast -g 60 -keyint_min 60 -sc_threshold 0 \
@@ -37,6 +37,8 @@ ffmpeg -hide_banner -v error -y -display_rotation -90 -i "$QA/素材 A.mp4" -c c
 ffmpeg -hide_banner -v error -y -f lavfi -i 'testsrc2=s=320x180:r=30:d=8' \
   -f lavfi -i 'sine=f=880:r=48000:d=8' -c:v libx264 -profile:v baseline -bf 0 -g 30 -keyint_min 30 -sc_threshold 0 \
   -pix_fmt yuv420p -c:a aac -ac 2 "$QA/smart-cut-baseline.mp4"
+ffmpeg -hide_banner -v error -y -i "$QA/素材 A.mp4" -map 0 -c copy \
+  -bsf:v "setts=pts='DTS+gte(N,30)*128':dts='DTS+gte(N,30)*128'" "$QA/Unsupported clock.mp4"
 # Remove only the previous report, never user media.
 rm -f "$QA/report.json"
 # Recovery fixtures are isolated from the real user's preferences and projects.
@@ -48,7 +50,7 @@ export OPENJOINCUT_MPV_DEBUG=1
 export OPENJOINCUT_MPV_LOG="$QA/mpv.log"
 if [[ "${OJC_DISTRIBUTION_QA:-0}" == 1 ]]; then
   if [[ "${OJC_SKIP_BUILD:-0}" != 1 ]]; then OB_QA=1 "$ROOT/script/build_and_run.sh" --build-only; fi
-  APP="$ROOT/dist/OpenJoinCut.app"
+  APP="$ROOT/dist/$(python3 "$ROOT/script/release_meta.py" --field product).app"
   python3 "$ROOT/script/bundle_macos.py" "$APP" --overrides "$ROOT/release/overrides"
   bash "$ROOT/script/sign_macos.sh" "$APP"
   export OPENJOINCUT_CONFIG_DIR="$QA/config"

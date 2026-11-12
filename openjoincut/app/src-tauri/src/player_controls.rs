@@ -14,30 +14,30 @@ pub(crate) fn tracks(p:&crate::mpv::Player) -> Vec<Track> {
     }).collect()
 }
 #[tauri::command]
-pub(crate) fn preview_tracks(state:State<'_,AppState>) -> Result<Vec<Track>,String> {
+pub(crate) async fn preview_tracks(state:State<'_,AppState>) -> Result<Vec<Track>,String> {
     Ok(state.preview.lock().map_err(|_|"预览锁失效")?.as_ref().map(tracks).unwrap_or_default())
 }
 #[tauri::command]
-pub(crate) fn preview_select_track(state:State<'_,AppState>,kind:String,id:i64) -> Result<(),String> {
+pub(crate) async fn preview_select_track(state:State<'_,AppState>,kind:String,id:i64) -> Result<(),String> {
     let slot=state.preview.lock().map_err(|_|"预览锁失效")?;let p=slot.as_ref().ok_or("请先打开视频")?;
     let property=match kind.as_str(){"video"=>"vid","audio"=>"aid",_=>return Err("轨道类型无效".into())};
     if !tracks(p).iter().any(|t|t.kind==kind && t.id==id) {return Err("轨道已不存在，请重新打开菜单".into());}
     p.cmd(&["set",property,&id.to_string()]).map_err(crate::preview_err)
 }
 #[tauri::command]
-pub(crate) fn preview_stop(state:State<'_,AppState>) -> Result<(),String> {
+pub(crate) async fn preview_stop(state:State<'_,AppState>) -> Result<(),String> {
     let slot=state.preview.lock().map_err(|_|"预览锁失效")?;let p=slot.as_ref().ok_or("请先打开视频")?;
     p.set_paused(true).map_err(crate::preview_err)?;p.seek(0.,true).map_err(crate::preview_err)
 }
 #[tauri::command]
-pub(crate) fn preview_options(state:State<'_,AppState>) -> Result<serde_json::Value,String> {
+pub(crate) async fn preview_options(state:State<'_,AppState>) -> Result<serde_json::Value,String> {
     let slot=state.preview.lock().map_err(|_|"预览锁失效")?;let p=slot.as_ref().ok_or("请先打开视频")?;
     Ok(serde_json::json!({"hwdec":p.get_string("hwdec"),"deinterlace":p.get_flag("deinterlace"),
         "vf":p.get_string("vf"),"rotation":p.get_string("video-rotate"),"width":p.get_i64("video-out-params/w"),"height":p.get_i64("video-out-params/h")}))
 }
 
 #[tauri::command]
-pub(crate) fn preview_picture(state:State<'_,AppState>,picture:openjoincut_engine::picture::Picture) -> Result<(),String> {
+pub(crate) async fn preview_picture(state:State<'_,AppState>,picture:openjoincut_engine::picture::Picture) -> Result<(),String> {
     picture.validate()?;
     let hardware_decode=state.preferences.lock().map_err(|_|"设置锁失效")?.hardware_decode;
     let slot=state.preview.lock().map_err(|_|"预览锁失效")?;let p=slot.as_ref().ok_or("请先打开视频")?;
@@ -59,7 +59,7 @@ pub(crate) fn preview_picture(state:State<'_,AppState>,picture:openjoincut_engin
 
 /// Select by the container stream index used by FFmpeg and project documents.
 #[tauri::command]
-pub(crate) fn preview_audio_stream(state:State<'_,AppState>,index:i32) -> Result<(),String> {
+pub(crate) async fn preview_audio_stream(state:State<'_,AppState>,index:i32) -> Result<(),String> {
     let slot=state.preview.lock().map_err(|_|"预览锁失效")?;
     let p=slot.as_ref().ok_or("请先打开视频")?;
     let id=if index == -1 {"no".to_string()} else {

@@ -9,6 +9,11 @@
 
 mod direct_concat;
 pub mod bframes;
+pub mod batch;
+pub mod control;
+pub mod diagnostics;
+pub mod output_check;
+pub mod staging;
 pub mod cancel;
 pub mod capture;
 pub mod command;
@@ -26,6 +31,7 @@ pub mod exact_cut;
 mod compatibility;
 mod workdir;
 mod output;
+pub mod fs_policy;
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -174,8 +180,25 @@ fn run_ffmpeg<F>(
     stage: &str,
     total: f64,
     cancel: Option<&CancelToken>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<(), MergeError>
+where
+    F: FnMut(f64),
+{
+    let mut args=args.to_vec();
+    if let Some(i)=args.iter().position(|a|a=="-v"||a=="-loglevel"){if let Some(level)=args.get_mut(i+1){if !level.contains("level+"){*level=format!("level+{level}");}}}
+    if !args.iter().any(|a|a=="-progress"){args.splice(0..0,["-progress".into(),"pipe:1".into(),"-nostats".into()]);}
+    run_ffmpeg_diagnostics(ffmpeg, &args, stage, total, cancel, on_progress).map(|d| { let inputs=args.windows(2).filter(|p|p[0]=="-i").map(|p|p[1].clone()).collect::<Vec<_>>(); diagnostics::observe_run_inputs(stage, &inputs, &d); })
+}
+
+fn run_ffmpeg_diagnostics<F>(
+    ffmpeg: &str,
+    args: &[String],
+    stage: &str,
+    total: f64,
+    cancel: Option<&CancelToken>,
+    mut on_progress: F,
+) -> Result<diagnostics::RunDiagnostics, MergeError>
 where
     F: FnMut(f64),
 {
@@ -197,24 +220,30 @@ where
     let (tx, rx) = mpsc::channel::<f64>();
     let stdout_handle = child.stdout.take().map(|out| {
         std::thread::spawn(move || {
+            let mut counts = diagnostics::ProgressCounts::default();
             for line in BufReader::new(out).lines().map_while(Result::ok) {
+                counts.observe(&line);
                 if let Some(t) = parse_progress(&line) {
                     if tx.send(t).is_err() {
                         break;
                     }
                 }
             }
+            counts
         })
     });
     // stderr 单独收，同时抽干防止管道写满死锁
     let stderr_handle = child.stderr.take().map(|se| {
         std::thread::spawn(move || {
-            let mut buf = String::new();
-            for line in BufReader::new(se).lines().map_while(Result::ok) {
-                buf.push_str(&line);
-                buf.push('\n');
+            let mut summary = diagnostics::LogSummary::default();
+            summary.capture_complete = true;
+            for line in BufReader::new(se).lines() {
+                match line {
+                    Ok(line) => summary.observe(&line),
+                    Err(_) => { summary.capture_complete = false; break; }
+                }
             }
-            buf
+            summary
         })
     });
 
@@ -236,10 +265,8 @@ where
         }
     };
 
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
-    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let progress = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let log = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
     if cancelled {
         return Err(MergeError::Cancelled);
@@ -248,10 +275,34 @@ where
         return Err(MergeError::Ffmpeg {
             stage: stage.to_string(),
             code: status.code(),
-            stderr,
+            stderr: format!("{}\n{}", log.issue_examples.join("\n"), log.stderr_tail),
         });
     }
-    Ok(())
+    Ok(diagnostics::RunDiagnostics { exit_code: status.code(), progress, log })
+}
+
+#[cfg(all(test, unix))]
+mod process_diagnostic_contract_tests {
+    use super::*;
+    #[test]
+    fn successful_mock_process_keeps_input_errors_and_progress_without_running_media_tools() {
+        let script = "printf '%s\\n' 'frame=70314' 'dup_frames=0' 'drop_frames=0' 'out_time_us=1000000' 'progress=end'; printf '%s\\n' '[h264 @ mock] [error] Invalid NAL unit size (100 > 4)' >&2";
+        let result=run_ffmpeg_diagnostics("/bin/sh", &["-c".into(),script.into()], "mock", 1., None, |_|{}).unwrap();
+        assert_eq!(result.exit_code,Some(0));assert_eq!(result.progress.frame,Some(70314));assert_eq!(result.progress.drop_frames,Some(0));
+        assert!(result.progress.end_reported&&result.log.capture_complete);
+        assert!(result.log.input_decode_error_lines>0);
+        let mut d=diagnostics::TranscodeDiagnostics::started(result,Some(70328));d.check_metadata(Some(70314),true);
+        assert!(d.warnings().iter().any(|w|w.code=="INPUT_DECODE_ERROR"));
+        assert!(d.warnings().iter().any(|w|w.code=="FRAME_COUNT_METADATA_MISMATCH"));
+        assert!(d.basic_check.is_none());
+    }
+    #[test]
+    fn mock_nonzero_exit_and_cancel_still_fail() {
+        let result=run_ffmpeg_diagnostics("/bin/sh", &["-c".into(),"printf '%s\\n' '[error] mock failure' >&2; exit 9".into()], "mock", 1., None, |_|{});
+        assert!(matches!(result,Err(MergeError::Ffmpeg{code:Some(9),..})));
+        let token=CancelToken::new();token.cancel();
+        assert!(matches!(run_ffmpeg("__must_not_spawn__",&[],"mock",1.,Some(&token),|_|{}),Err(MergeError::Cancelled)));
+    }
 }
 
 /// 智能合并入口。
@@ -265,6 +316,7 @@ pub fn smart_merge<F>(
 where
     F: FnMut(f64),
 {
+    let scope=diagnostics::Scope::new(files.to_vec());
     if files.is_empty() {
         return Err(MergeError::NoInputs);
     }
@@ -303,10 +355,11 @@ where
         / command::normalize_speed(options.encode.speed);
     let cancel = options.cancel.clone();
     let destination=output.to_owned();
-    let staged=output::StagedOutput::new(output)?;
+    let mut staged=output::StagedOutput::new(output)?;
     let staged_path=staged.path();let output=staged_path.as_str();
-    let work = workdir::create(options.work_dir.as_deref(), "smartmerge")?;
+    let work = match workdir::OwnedWork::create(options.work_dir.as_deref(), "smartmerge"){Ok(work)=>work,Err(e)=>{let _=staged.cleanup();return Err(e)}};
 
+    let _=work.join("compatible-video.mp4")?;let _=work.join("direct.ffconcat")?;let _=work.join("chapters.ffmetadata")?;
     let mut diagnostics = None;
     let mut executed_strategy=plan.strategy;
     let result = (|| -> Result<Vec<String>, MergeError> {
@@ -330,9 +383,10 @@ where
                 }
                 if report.status != "repairable" { continue; }
                 let prepared_ext=if plan.strategy==Strategy::CopyConcat{ext}else{"mov"};
-                let fixed = work.join(format!("timing_{idx}.{prepared_ext}")).to_string_lossy().into_owned();
+                let fixed = work.join(format!("timing_{idx}.{prepared_ext}"))?.to_string_lossy().into_owned();
                 let d = compatibility::repair(ffmpeg,input,&fixed,&work,options,
                     &mut |p| on_progress(0.2 * (idx as f64 + p) / inputs.len() as f64))?;
+                work.accept_written_file(std::path::Path::new(&fixed))?;work.accept_written_file(&std::path::Path::join(&work,"compatible-video.mp4"))?;
                 if d["repaired_timestamp_files"].as_u64() != Some(1) {
                     return Err(MergeError::Io("素材检测结果已变化，请重新检测".into()));
                 }
@@ -374,8 +428,9 @@ where
                             let report=bframes::inspect_audio(&input.file,-1).map_err(MergeError::Io)?;
                             if !report.anomaly{continue;}
                             if prepass{continue;}
-                            let fixed=work.join(format!("compatible-{idx}.mp4")).to_string_lossy().into_owned();
+                            let fixed=work.join(format!("compatible-{idx}.mp4"))?.to_string_lossy().into_owned();
                             let d=compatibility::repair(ffmpeg,input,&fixed,&work,options,&mut |p|progress(0.4*(idx as f64+p)/inputs.len() as f64))?;
+                            work.accept_written_file(std::path::Path::new(&fixed))?;work.accept_written_file(&std::path::Path::join(&work,"compatible-video.mp4"))?;
                             execution_plan.inputs[idx]=probe::probe(&ffprobe,&fixed).map_err(MergeError::Probe)?;
                             execution_plan.inputs[idx].picture_override=input.picture_override.clone();
                             encoded_audio+=usize::from(d["audio_encoded"].as_bool()==Some(true));
@@ -387,8 +442,9 @@ where
                             // discard their audible samples or stretch video.
                             for idx in 0..execution_plan.inputs.len(){
                                 if execution_plan.inputs[idx].audio.is_none(){continue;}
-                                let input=&execution_plan.inputs[idx];let fixed=work.join(format!("audio-compatible-{idx}.mp4")).to_string_lossy().into_owned();
+                                let input=&execution_plan.inputs[idx];let fixed=work.join(format!("audio-compatible-{idx}.mp4"))?.to_string_lossy().into_owned();
                                 compatibility::normalize_audio(ffmpeg,input,&fixed,options,&mut |p|progress(0.4+0.3*(idx as f64+p)/inputs.len() as f64))?;
+                                work.accept_written_file(std::path::Path::new(&fixed))?;
                                 let picture=input.picture_override.clone();execution_plan.inputs[idx]=probe::probe(&ffprobe,&fixed).map_err(MergeError::Probe)?;execution_plan.inputs[idx].picture_override=picture;
                             }
                             encoded_audio=execution_plan.inputs.iter().filter(|i|i.audio.is_some()).count();
@@ -425,7 +481,7 @@ where
                     // stream selection losslessly before its portable fallback.
                     if copy_inputs.iter().any(|i|i.audio_tracks.len()>1 || (i.audio.is_none()&&!i.audio_tracks.is_empty())) {
                         for (index,input) in copy_inputs.iter().enumerate() {
-                            let selected=work.join(format!("selected_{index}.mkv")).to_string_lossy().into_owned();
+                            let selected=work.join(format!("selected_{index}.mkv"))?.to_string_lossy().into_owned();
                             let mut args=vec!["-v".into(),"warning".into(),"-y".into(),"-progress".into(),"pipe:1".into(),"-i".into(),input.file.clone(),"-map".into(),"0:v:0".into()];
                             input.map_audio(&mut args,0);
                             args.extend(["-map_metadata".into(),"0".into(),"-map_chapters".into(),"0".into(),"-c".into(),"copy".into(),selected.clone()]);
@@ -452,7 +508,7 @@ where
                 for (idx, input) in execution_plan.inputs.iter().enumerate() {
                     stage(options,"segment");
                     let action = plan.actions[idx];
-                    let seg = work.join(format!("seg_{idx:04}.ts"));
+                    let seg = work.join(format!("seg_{idx:04}.ts"))?;
                     let seg_str = seg.to_string_lossy().into_owned();
                     let args = command::build_segment_with_audio(input, &plan.target, action, &seg_str, &options.encode,
                         execution_plan.inputs.iter().any(|i|i.audio.is_some()));
@@ -471,7 +527,7 @@ where
                     completed+=input.duration;
                 }
 
-                let list_file = work.join("concat.txt");
+                let list_file = work.join("concat.txt")?;
                 let list_body: String = segments
                     .iter()
                     .map(|s| format!("file '{}'", s.replace('\\', "/").replace('\'', "'\\''")))
@@ -487,12 +543,30 @@ where
         Ok(transcoded)
     })();
 
-    let _ = std::fs::remove_dir_all(&work);
+    work.cleanup_notice();
 
-    let transcoded = result?;
-    compatibility::cancelled(cancel.as_ref())?;
+    let transcoded = match result{Ok(v)=>v,Err(e)=>{if let Err(cleanup)=staged.cleanup(){return Err(MergeError::Io(format!("{e}；临时文件待清理 {}：{cleanup}",staged.directory().display())))}return Err(e)}};
+    if let Err(e)=compatibility::cancelled(cancel.as_ref()){let _=staged.cleanup();return Err(e)}
     stage(options,"finalize");
-    staged.commit()?;
+    staged.accept_written_file(std::path::Path::new(&staged_path).file_name().unwrap().to_str().ok_or_else(||MergeError::Io("暂存文件名无效".into()))?)?;
+    staged.retain()?;
+    let mut expected=output_check::Expected::source(&inputs[0],&destination,total);
+    let audio_encoded=diagnostics.as_ref().is_some_and(|d|d["audio_encoded"].as_bool()==Some(true));
+    if executed_strategy!=Strategy::CopyConcat{expected.target(&plan.target,inputs.iter().any(|i|i.audio.is_some()));if executed_strategy==Strategy::Hybrid&&options.target_override.as_ref().is_none_or(|o|o.fps.is_none()){expected.fps=None;}}
+    else {
+       // Native/concat joins retain legal gaps: preceding clips occupy their
+       // AV span, not just the video duration. Do not incorrectly sum track durations.
+       let spans=inputs.iter().map(|i|{let v=i.timing.video.duration?;let a=i.audio_index.and_then(|n|i.timing.audio.get(&n)).and_then(|t|t.duration).unwrap_or(v);Some(v.max(a))}).collect::<Option<Vec<_>>>();
+       if let (Some(spans),Some(last))=(spans,inputs.last()){let before=spans[..spans.len()-1].iter().sum::<f64>();expected.video_duration=last.timing.video.duration.map(|d|before+d);expected.audio_duration=last.audio_index.and_then(|n|last.timing.audio.get(&n)).and_then(|t|t.duration).map(|d|before+d);}else{expected.video_duration=None;expected.audio_duration=None;}
+       if audio_encoded{expected.audio=Some(("aac".into(),2,48000));expected.audio_duration=Some(total);}}
+    expected.input_bytes=files.iter().filter_map(|p|std::fs::metadata(p).ok()).map(|m|m.len()).sum();
+    let checked=output_check::inspect(&ffprobe,output,&expected).map_err(|e|MergeError::Io(format!("{e}；暂存成片已保留：{output}")))?;
+    output_check::require(&checked.0,output)?;
+    let mut report=scope.report();report.warnings.extend(checked.0.warnings.clone());report.basic_check=Some(checked.0);
+    if report.needs_review(){return Err(MergeError::Io(format!("处理完成但观察到重要异常，未作为普通成功输出；成片保留：{output}；{}",serde_json::to_string(&report).unwrap_or_default())));}
+    let d=diagnostics.get_or_insert_with(||serde_json::json!({}));d["operation"]=serde_json::to_value(report).unwrap();
+    staged.commit()?;staged.release();
+    if let Some(notice)=staged.cleanup_after_save(){diagnostics.as_mut().unwrap()["output_cleanup"]=serde_json::to_value(notice).unwrap();}
     on_progress(1.0);
 
     Ok(MergeResult {

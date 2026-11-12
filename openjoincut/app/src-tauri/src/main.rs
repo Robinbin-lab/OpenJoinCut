@@ -7,6 +7,9 @@ mod project;
 mod recovery;
 mod capture_cmd;
 mod split_cmd;
+mod batch_cmd;
+mod agent;
+mod transfer;
 mod dependencies;
 mod timing_cmd;
 mod preferences;
@@ -31,6 +34,7 @@ use openjoincut_engine::{
 
 #[derive(Default)]
 struct AppState {
+    agent:agent::Control,
     preferences: Mutex<preferences::Preferences>,
     closing: std::sync::atomic::AtomicBool,
     project_dirty: std::sync::atomic::AtomicBool,
@@ -167,6 +171,7 @@ struct TargetReq {
 
 #[derive(Deserialize)]
 struct MergeRequest {
+    #[serde(default)]execution:openjoincut_engine::staging::Execution,
     #[serde(default)]
     encoding_profile: String,
     #[serde(default)]
@@ -452,18 +457,19 @@ async fn start_merge(
     };
 
     let paths = req.paths.clone();
-    let output = req.output.clone();
+    let output = req.output.clone();let execution=req.execution;
     let app_p = app.clone();
-
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let started=std::time::Instant::now();let mut transit=crate::transfer::prepare(&app_p,&execution,&paths,&output,&token)?;
+        let sources=transit.as_ref().map(|t|t.record.copies.clone()).unwrap_or(paths);
+        let local=if let Some(t)=transit.as_mut(){t.local_output(&output)?}else{output.clone()};
+        let mut opts=opts;if let Some(t)=transit.as_ref(){opts.work_dir=Some(t.record.root.clone().into());}
         let mut last = -1i32;
-        smart_merge(&ffmpeg, &paths, &output, &opts, |p| {
-            let pct = (p * 100.0).round() as i32;
-            if pct != last {
-                last = pct;
-                let _ = app_p.emit("merge-progress", pct);
-            }
-        })
+        let mut result=smart_merge(&ffmpeg, &sources, &local, &opts, |p| {
+            let pct = (p * 100.0).round() as i32;if pct != last {last = pct;let _ = app_p.emit("merge-progress", pct);}
+        })?;
+        if let Some(t)=transit.as_mut(){t.ready(&[result.output.clone()],&output)?;let finished=crate::transfer::finish(&app_p,t,&ffmpeg,&token)?;result.output=finished.outputs[0].clone();let mut d=result.diagnostics.unwrap_or_else(||serde_json::json!({}));d["transfer"]=serde_json::to_value(finished).unwrap();result.diagnostics=Some(d);}
+        result.elapsed_ms=started.elapsed().as_millis();Ok::<_,openjoincut_engine::MergeError>(result)
     })
     .await
     .map_err(|e| format!("任务调度失败: {e}"))?;
@@ -760,12 +766,9 @@ async fn preview_hwdec(state: State<'_, AppState>) -> Result<Option<String>, Str
 
 #[tauri::command]
 async fn preview_detach(state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let mut slot = state.preview.lock().map_err(|_| "状态锁失效".to_string())?;
-        *slot = None;
-    }
-    let mut win = state.preview_window.lock().map_err(|_| "状态锁失效".to_string())?;
-    *win = None;
+    let player={state.preview.lock().map_err(|_|"状态锁失效")?.take()};
+    drop(player); // Native teardown dispatches to main; never hold the player mutex here.
+    let window={state.preview_window.lock().map_err(|_|"状态锁失效")?.take()};drop(window);
     Ok(())
 }
 
@@ -934,6 +937,7 @@ struct TimelineItemReq {
 
 #[derive(Deserialize)]
 struct TimelineRequest {
+    #[serde(default)]execution:openjoincut_engine::staging::Execution,
     #[serde(default)]
     encoding_profile: String,
     #[serde(default)]
@@ -960,6 +964,7 @@ struct TimelineRequest {
 
 #[derive(Serialize)]
 struct TimelineSummaryDto {
+    diagnostics:Option<serde_json::Value>,
     exact_cut:Option<openjoincut_engine::exact_cut::Report>,
     output: String,
     output_bytes: u64,
@@ -1024,6 +1029,7 @@ async fn render_timeline(
         .collect();
 
     let opts = TimelineOptions {
+        work_dir:None,
         exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
@@ -1048,15 +1054,18 @@ async fn render_timeline(
     let app_p = app.clone();
     let items_for_job = items.clone();
 
+    let execution=req.execution;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut last = -1i32;
-        render(&ffmpeg, &items_for_job, &infos, &output, &opts, |p| {
-            let pct = (p * 100.0).round() as i32;
-            if pct != last {
-                last = pct;
-                let _ = app_p.emit("merge-progress", pct);
-            }
-        })
+        let started=std::time::Instant::now();let mut originals:Vec<String>=infos.keys().cloned().collect();originals.sort();
+        let mut transit=crate::transfer::prepare(&app_p,&execution,&originals,&output,&token)?;
+        let mut items=items_for_job;let mut infos=infos;let mut opts=opts;
+        let local=if let Some(t)=transit.as_mut(){
+            let mapping:std::collections::HashMap<_,_>=originals.iter().cloned().zip(t.record.copies.iter().cloned()).collect();
+            infos=infos.into_iter().map(|(p,mut info)|{let new=mapping[&p].clone();info.file=new.clone();(new,info)}).collect();for it in &mut items{it.file=mapping[&it.file].clone();}opts.work_dir=Some(t.record.root.clone().into());t.local_output(&output)?
+        }else{output.clone()};
+        let mut last=-1;let mut result=render(&ffmpeg,&items,&infos,&local,&opts,|p|{let pct=(p*100.).round() as i32;if pct!=last{last=pct;let _=app_p.emit("merge-progress",pct);}})?;
+        if let Some(t)=transit.as_mut(){t.ready(&[result.output.clone()],&output)?;let out=crate::transfer::finish(&app_p,t,&ffmpeg,&token)?;result.output=out.outputs[0].clone();}
+        result.elapsed_ms=started.elapsed().as_millis();Ok::<_,openjoincut_engine::MergeError>(result)
     })
     .await
     .map_err(|e| format!("任务调度失败: {e}"))?;
@@ -1067,6 +1076,7 @@ async fn render_timeline(
             let duration = r.items.iter().map(|i| i.duration()).sum();
             let _ = app.emit("merge-done", &r.output);
             Ok(TimelineSummaryDto {
+                diagnostics:Some(serde_json::json!({"operation":r.diagnostics})),
                 exact_cut:r.exact_cut,
                 output: r.output,
                 output_bytes,
@@ -1083,7 +1093,7 @@ async fn render_timeline(
             })
         }
         Err(openjoincut_engine::MergeError::Cancelled) => Ok(TimelineSummaryDto {
-            exact_cut:None,
+            diagnostics:None,exact_cut:None,
             output: String::new(),
             output_bytes: 0,
             item_count: 0,
@@ -1170,7 +1180,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
-        .setup(|app| { menu::install(app)?; lifecycle::install(app)?; window_size::install(app); Ok(()) })
+        .setup(|app| { menu::install(app)?; lifecycle::install(app)?; window_size::install(app); let _=openjoincut_engine::staging::set_registry_dir(presets::config_dir().join("staging-registry")); let handle=app.handle().clone();std::thread::spawn(move||{if let Err(error)=agent::install(&handle){let _=handle.emit("control-error",openjoincut_engine::control::Response::error(74,"CONTROL_INIT",error));}}); Ok(()) })
         .on_window_event(|window, event| {
             window_size::event(window,event);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1200,6 +1210,13 @@ fn main() {
             player_controls::preview_stop,
             player_controls::preview_options,
             menu::show_app_menu,
+            transfer::retry_transfer,
+            transfer::transfer_state,
+            transfer::cleanup_transfer,
+            agent::control_status,
+            batch_cmd::plan_batch,
+            batch_cmd::start_batch,
+            batch_cmd::retry_batch_save,
             project::read_project,
             recovery::recovery_list,recovery::recovery_read,recovery::recovery_save,recovery::recovery_clear,
             recovery::recent_projects,recovery::remember_project,

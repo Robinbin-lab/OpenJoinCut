@@ -25,6 +25,7 @@ function targetReq() {
   return { width: w, height: h, fps: f, codec,base_index:base_index>=0?base_index:null };
 }
 async function refreshPlan() {
+  if(appMode==="transcode"){paintBatchWorkspace();return null;}
   if (busy) return exportPlan;
   rebuildBaseline();paintEncodingScheme();
   $("schemeError").classList.add("hide");
@@ -122,6 +123,7 @@ function showExportSettings() {
   $("dlgClose").title = "关闭"; $("dlgClose").setAttribute("aria-label", "关闭");
 }
 async function openExportDialog() {
+  if(appMode==="transcode")return openBatchDialog();
   if (busy) return;
   showExportSettings();
   $("dlg").showModal();
@@ -167,7 +169,7 @@ async function startExport() {
     if (appMode === "split") {
       const f = files[0];
       jobTotalDur = (f.duration || 0) / currentSpeed();
-      res = await invoke("split_file", { req: {
+      res = await invoke("split_file", { req: {execution:projectClone(executionSettings),
         file: f.path, source:sourceOptions(f), exact_fast:wantsExactFast(),
         by: $("splitBy").value,
         value: splitValueNum(),
@@ -183,7 +185,7 @@ async function startExport() {
       const f = files[0];
       const items = segments.map(s => ({ file: f.path, start: s.start, end: s.end }));
       jobTotalDur = items.reduce((a, it) => a + (it.end - it.start), 0) / currentSpeed();
-      res = await invoke("render_timeline", { req: {
+      res = await invoke("render_timeline", { req: {execution:projectClone(executionSettings),
         items, source:sourceOptions(f), exact_fast:wantsExactFast(), output: out, hw: activeHardware(),encoding_profile:activeEncodingProfile(),
         quality: numOrNull($("quality").value), bitrate_kbps: numOrNull($("bitrate").value),
         audio_bitrate_kbps: numOrNull($("abitrate").value), threads: numOrNull($("threads").value),
@@ -193,7 +195,7 @@ async function startExport() {
       }});
     } else {
       jobTotalDur = files.reduce((a, f) => a + (f.duration||0), 0) / currentSpeed();
-      res = await invoke("start_merge", { req: {
+      res = await invoke("start_merge", { req: {execution:projectClone(executionSettings),
         repair_bframes: $("repairBframes").checked,
         repair_policy: $("repairPolicy").value,
         paths: files.map(f => f.path), sources:files.map(sourceOptions), output: out, mode: $("mode").value,
@@ -234,7 +236,7 @@ async function startExport() {
         $("jobVideo").textContent=videoDescription(plan,actualEncoder);
         setStatus(`${$("status").textContent} · ${method}${fallback.length?`；${[...new Set(fallback.map(r=>r.fallback_reason))].join('；')}`:""}`,"ok");
       }
-      finishJobDialog("done", $("status").textContent, res);
+      finishJobDialog("done", $("status").textContent, res);decorateTransferResult();
       if ($("afterBeep").checked) beep(true);
       // 分割的返回是 outputs 数组，合并/截取是单个 output
       const revealTarget = res.output || res.outputs?.[0];
@@ -244,7 +246,7 @@ async function startExport() {
     }
   } catch (e) {
     setStatus(`失败: ${e}`, "err");
-    finishJobDialog("error", `导出失败：${e}`);
+    finishJobDialog("error", `导出失败：${e}`);decorateTransferResult();
     if ($("afterBeep").checked) beep(false);
   } finally { busy = false; render(); }
 };
@@ -257,6 +259,7 @@ $("btnCancel").onclick = cancelExport;
 $("dlg").addEventListener("cancel", e => { if (busy) { e.preventDefault(); cancelExport(); } });
 $("dlg").querySelector("form").addEventListener("submit", e => e.preventDefault());
 async function cancelExport() {
+  if(appMode==="transcode")return closeBatch();
   if (!busy || jobCancelling) return;
   jobCancelling = true;
   $("jobClose").disabled = true;
@@ -269,6 +272,7 @@ async function cancelExport() {
   }
 }
 function beginJobDialog(plan, out) {
+  activeTransferProgress=null;transferForCurrent=false;
   jobPhase = "running"; jobPercent = 0; jobCancelling = false;jobStageKey="";
   $("dialogTitle").textContent = "处理进度";
   $("settingsStep").classList.remove("current"); $("progressStep").classList.add("current");
@@ -301,6 +305,7 @@ function beginJobDialog(plan, out) {
 }
 function updateJobProgress(value) {
   if (jobPhase !== "running") return;
+  if(activeTransferProgress){paintTransferProgress(activeTransferProgress);return;}
   jobPercent = Math.max(jobPercent, Math.min(99, Math.max(0, Number(value) || 0)));
   const elapsed = (performance.now() - jobStart) / 1000;
   const remaining = elapsed >= 2 && jobPercent > 0 ? elapsed * (100 - jobPercent) / jobPercent : null;
@@ -321,6 +326,9 @@ function finishJobDialog(phase, message, res = null) {
   $("jobTitle").textContent = {done:"处理完成",cancelled:"已取消",error:"处理失败"}[phase];
   $("jobStage").textContent = phase === "done" ? `已生成 ${res.outputs?.length || 1} 个文件 · ${fmtSize(res.output_bytes)}` : phase === "cancelled" ? "任务已停止" : "请检查原因后重试";
   const d = res?.diagnostics;
+  const warnings=[...(d?.operation?.warnings||[]),...(d?.parts||[]).flatMap(p=>p.warnings||[])];
+  if(phase==="done"&&warnings.length){$("jobTitle").textContent="处理完成，存在提示";message+="\n"+[...new Set(warnings.map(w=>w.message))].join("\n");}
+  if(phase==="done"&&d?.output_cleanup){$("jobTitle").textContent="成片已完成，临时文件待清理";message+=`\n${d.output_cleanup.message}\n暂存目录：${d.output_cleanup.directory}`;}
   if(phase==="done"&&(d?.audio_encoded||d?.audio_encoded_files)&&!d.video_encoded){
     $("jobMode").textContent="视频高速 / 音频兼容";
     $("jobAudio").textContent=`AAC · 2Ch · 48 KHz · 音频兼容编码 · ${Number($("abitrate").value)||192} Kbps`;

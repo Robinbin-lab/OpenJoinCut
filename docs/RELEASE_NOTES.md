@@ -1,4 +1,61 @@
+# OpenJoinCut 0.3.0 · Build23
+
+- 增加可选的批量预检不支持文件跳过；默认关闭，GUI 记住选择，工程与 CLI JSON 使用 `skip_unsupported`。
+- GUI/CLI 使用共同规划边界；所有输入不支持时不创建空任务。读取、权限、空间、参数和文件系统错误不跳过。
+- 保留运行中源损坏隔离、保存失败保留成片与仅重试保存、任务停止/继续和重复请求保护。
+- 正式应用与 CLI 使用相同的 OpenJoinCut 配置目录；旧工程兼容。
+- 合并已验证的安全清理、轻量输出检查、诊断和章节时钟修复。正常流程不执行通用成品全片严格解码。
+- 重要限制：Mac 只允许 APFS 输出；NTFS 和其他文件系统输出安全阻断。SSD 中转未验收，不作为可用能力承诺。Apple Silicon、macOS 27.0+；ad-hoc 签名，未公证；Windows 未实测。
+
+- Optional preflight skipping for explicitly unsupported inputs; default off. GUI remembers the choice; projects and CLI use `skip_unsupported`.
+- Shared GUI/CLI planning; no empty all-unsupported tasks. Operational and global errors remain fatal to submission.
+- Runtime source-damage isolation, retained completed outputs, save-only retry, cancellation/resume and idempotency are preserved.
+- Production app and CLI share the OpenJoinCut configuration directory; older projects remain readable.
+- Includes safe scratch cleanup, lightweight output checks, retained diagnostics and chapter-clock fixes. No generic full-file decode in normal tasks.
+- Limitations: APFS-only Mac output; other filesystems are blocked. SSD staging is not accepted. Apple Silicon/macOS 27.0+, ad-hoc signed, not notarized; Windows untested.
+
+# OpenJoinCut 0.2.9
+
+- 修复 macOS 批量转码输出到 NTFS 时，编码完成后保存失败的问题；保持同名文件不覆盖保护。
+- 开始前检查全部输出目录的实际保存能力；不支持独占重命名时使用兼容保存方式。
+- 最后保存失败时保留已完成编码的成片，提供“仅重试保存”，无需再次转码。工程格式 v8 保存恢复该状态，并兼容旧工程。
+
+- Fix completed batch transcodes failing to save on NTFS volumes on macOS, while preserving existing files.
+- Check each output directory before encoding and use a compatible exclusive save method when needed.
+- Retain completed media after save failures and retry saving without re-encoding. Project format v8 restores this state and reads older projects.
+
 # OpenJoinCut 0.2.5 · Mac
+
+## 0.2.8 — 本机 Mac 更新 / Local Mac update
+
+- 批量转码弹窗常用区域新增明确的“输出位置”选择：各文件各自的原目录，或自定义输出文件夹。
+- 自定义目录下所有视频仍分别输出；选择器取消时保留原设置，目录选择随工程保存恢复。
+- 原片保留，统一目录中的同名输出继续自动编号或按所选规则跳过。
+
+Batch transcoding now exposes a common Output Location control: each source folder or one custom output folder. Files remain separate, cancelling the folder picker preserves the previous destination, and projects restore the chosen folder. Existing source-protection and filename-collision rules continue to apply.
+
+
+## 0.2.7 — 本机 Mac 更新 / Local Mac update
+
+- 批量转码接入已有的 H.264 B 帧时间戳检测与无损兼容修复，先恢复已覆盖的画面顺序，再按所选方案转码。
+- 检测位于视频页“高级视频选项”之后，发现异常默认启用；手动关闭会随工程保存。正常 B 帧不会被当作错误。
+- 超出安全修复范围的文件单独报错，遵循队列的继续／停止设置；结果页说明是否实际执行修复。
+- 工程格式 v7 记录修复选择和结果，兼容读取 v1–v6，并保留旧批量工程的已完成状态。
+- 拼接改为多段汇入图标，批量转码改为叠层图标。
+
+Batch transcoding now detects covered H.264 timestamp anomalies and performs the existing lossless repair before the selected encode. The option appears after Advanced Video Options, defaults on for detected anomalies, and preserves an explicit opt-out in projects. Unsafe cases fail per file according to queue policy. Project v7 reads v1–v6 and retains completed legacy queue items. Join and batch-transcode navigation now use distinct merge and stacked-layer icons.
+
+
+## 0.2.6 — 本机 Mac 更新 / Local Mac update
+
+- 新增独立转码入口：单文件或批量分别输出，保持原片。
+- 视频、音频、输出与任务三页设置，支持 H.265 硬件均衡、H.264、自定义参数及用户预设。
+- 顺序队列、逐文件进度、取消、继续未完成项、失败重试与重名保护。
+- 工程格式 v6 保存转码设置、素材音轨和任务状态，兼容读取 v1–v5；中断项从该文件开头重试，已完成项不自动重跑。
+- 批量视频输出目前支持 8 位 SDR；HDR / 高位深素材明确报告，不静默降级。
+
+Independent single/batch transcodes now have a dedicated workspace, video/audio/output settings, reusable presets, a sequential queue, cancellation, retry and collision protection. Project v6 preserves settings, selected source audio and queue states while reading v1–v5. Interrupted files restart from the beginning; completed files are not automatically repeated. Batch video output currently supports 8-bit SDR; HDR/high-bit-depth inputs are reported instead of silently converted.
+
 
 - 精简导出弹窗：编码方案仅在编码模式显示，输出基准、质量与音轨收进“更多设置”。
 - 编码模式默认 H.264，新增主动选择的“均衡 · H.265 硬件”，支持已验证的 Apple VideoToolbox 8 位 SDR 路径；不静默降级 CPU，也不影响高速／智能的无损优先。

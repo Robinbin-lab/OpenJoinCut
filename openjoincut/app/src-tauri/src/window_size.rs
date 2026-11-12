@@ -112,10 +112,15 @@ fn writer(rx:mpsc::Receiver<Message>,path:PathBuf,initial:Option<SavedSize>){
 }
 
 pub(crate) fn install(app:&tauri::App){
-    let path=path();let saved=read(&path);
-    let(tx,rx)=mpsc::channel();
-    let initial=saved.clone();std::thread::spawn(move||writer(rx,path,initial));
+    let path=path();let(tx,rx)=mpsc::channel();
     app.manage(WindowSizeStore{sender:tx,restoring:AtomicBool::new(true)});
+    let handle=app.handle().clone();
+    std::thread::spawn(move||{
+        let saved=read(&path);let initial=saved.clone();std::thread::spawn(move||writer(rx,path,initial));
+        let app=handle.clone();let _=handle.run_on_main_thread(move||restore_window(&app,saved));
+    });
+}
+fn restore_window(app:&tauri::AppHandle,saved:Option<SavedSize>){
     if let Some(window)=app.get_webview_window("main").map(|w|w.as_ref().window()){
         let mut screens:Vec<_>=window.available_monitors().unwrap_or_default().iter().map(Screen::from).filter(Screen::valid).collect();
         let primary=window.primary_monitor().ok().flatten().or_else(||window.current_monitor().ok().flatten()).map(|m|Screen::from(&m));

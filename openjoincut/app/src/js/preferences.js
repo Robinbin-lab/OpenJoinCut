@@ -15,7 +15,9 @@ function defaultExportSettings(settings) {
 async function initializePreferences() {
   try { appPreferences=await invoke("load_preferences"); }
   catch(error) { appPreferences=await invoke("default_preferences");preferencesLoadError=`应用设置未载入，暂用默认值：${error}`; }
+  batchSettings.skip_unsupported=appPreferences.batch_skip_unsupported??false;
   restoreExportSettings(projectClone(appPreferences.export));
+  executionSettings={mode:"direct",work_dir:appPreferences.ssd_work_dir||"",verification:appPreferences.ssd_verification||"sha256"};paintExecution("export");
   const unavailable=[];
   for(const [id,label] of [["toneMap","HDR 色调映射"],["gpuDecode","GPU 解码"]]) {
     if($(id).disabled && $(id).checked){$(id).checked=false;unavailable.push(label);}
@@ -35,7 +37,7 @@ function selectPreferencesTab(name,focus=false) {
 function paintPreferencesDraft() {
   const p=preferencesDraft,e=p.export;
   for(const [id,key] of Object.entries(preferenceExportFields))$(id).value=key==="encoding_profile"?(e[key]||"h264"):(e[key]??"");
-  for(const [id,value] of Object.entries({prefOverwrite:p.confirm_overwrite,prefHardware:p.hardware_decode,
+  for(const [id,value] of Object.entries({prefAgent:p.agent_control_enabled,prefOverwrite:p.confirm_overwrite,prefHardware:p.hardware_decode,
     prefDeinterlace:p.deinterlace,prefFastUnavailable:p.warn_fast_unavailable,prefKeyframe:p.warn_keyframe_cut,
     prefBeep:e.after_beep,prefOpenFolder:e.after_open,prefSourceFolder:!e.output.custom_folder,
     prefToneMap:e.tone_map,prefGpuDecode:e.gpu_decode}))$(id).checked=value;
@@ -44,6 +46,7 @@ function paintPreferencesDraft() {
     $(id).closest("label").title=$(source).closest("label").title;
     if($(id).disabled)$(id).checked=false;
   }
+  $("prefSSDWorkDir").value=p.ssd_work_dir||"";$("prefSSDVerify").value=p.ssd_verification||"sha256";
   $("prefFolder").value=e.output.folder;
   paintPreferenceFolder();
 }
@@ -55,7 +58,7 @@ function paintPreferenceFolder() {
 function readPreferencesDraft() {
   const p=projectClone(preferencesDraft),e=p.export;
   for(const [id,key] of Object.entries(preferenceExportFields)) e[key]=numericPreferenceFields.has(key)?numOrNull($(id).value):$(id).value;
-  Object.assign(p,{confirm_overwrite:$("prefOverwrite").checked,hardware_decode:$("prefHardware").checked,
+  Object.assign(p,{ssd_work_dir:$("prefSSDWorkDir").value,ssd_verification:$("prefSSDVerify").value,agent_control_enabled:$("prefAgent").checked,confirm_overwrite:$("prefOverwrite").checked,hardware_decode:$("prefHardware").checked,
     deinterlace:$("prefDeinterlace").checked,warn_fast_unavailable:$("prefFastUnavailable").checked,warn_keyframe_cut:$("prefKeyframe").checked});
   Object.assign(e,{after_beep:$("prefBeep").checked,after_open:$("prefOpenFolder").checked,
     tone_map:$("prefToneMap").checked,gpu_decode:$("prefGpuDecode").checked});
@@ -134,3 +137,5 @@ async function confirmExportWarnings(out) {
   const result=await projectDialog("确认导出",warnings.join("\n\n"),[{id:"cancel",label:"取消"},{id:"continue",label:"继续导出",primary:true}]);
   return result==="continue";
 }
+
+$("prefSSDBrowse").onclick=async()=>{const p=await open({directory:true,multiple:false,title:"默认 SSD 工作目录 A"});if(p)$("prefSSDWorkDir").value=p;};

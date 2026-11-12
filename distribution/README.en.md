@@ -4,8 +4,14 @@
   <p><strong>Cut, split, and join videos on your own computer.</strong></p>
   <p>Copy compatible streams without re-encoding. Encode when needed. Save your work as a project.</p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.5">Download for Mac</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
+  <p><a href="https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.0">Download for Mac</a> · <a href="#getting-started">Getting started</a> · <a href="#development">Development</a></p>
 </div>
+
+## 0.3.0 · Build23
+
+This release passed 222 engine/CLI tests, 33 app tests and 70 real WKWebView checks using controlled short media. The production candidate also exercised CLI control and externally decoded completed outputs. This does not certify a second clean Mac, NTFS or Windows.
+
+Independent/batch transcoding, optional local CLI control, basic output checks and diagnostics are included. Batch settings can skip explicitly unsupported inputs at preflight (off by default; GUI choice remembered). Permission, space, read and global errors still block submission; observed runtime source damage remains isolated. **Mac output is currently restricted to APFS. NTFS and other filesystems are blocked; SSD staging is not accepted.** Basic checks are not a full-file integrity certification.
 
 ## What is OpenJoinCut?
 
@@ -19,7 +25,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 
 | Item | Status |
 | --- | --- |
-| Version | **0.2.5** — simpler export UI, balanced H.265 hardware encoding, and first-clip or selected-clip output baselines |
+| Version | **0.3.0 · Build23** — simpler export UI, balanced H.265 hardware encoding, and first-clip or selected-clip output baselines |
 | Supported package | **Apple Silicon Macs, macOS 27.0 or later** |
 | Downloads | DMG and ZIP, including FFmpeg, libmpv, and required native dependencies |
 | End-user dependencies | No Homebrew, Rust, or developer tools required |
@@ -27,7 +33,7 @@ It focuses on cutting and joining rather than providing a full compositing, tran
 | Language | The application UI is currently Simplified Chinese; project documentation is available in Chinese and English |
 | Other platforms | No validated Intel Mac, older macOS, or Windows package is included in this release |
 
-Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.2.5). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
+Download a package from [Releases](https://github.com/Robinbin-lab/OpenJoinCut/releases/tag/v0.3.0). Open the DMG and drag `OpenJoinCut.app` into Applications, or extract the ZIP and move the app there.
 
 Because this distribution is **not notarized**, macOS may block its first launch. After verifying that the download came from this project, open **System Settings → Privacy & Security** and use **Open Anyway** for the blocked application. Managed devices may prevent this override. Do not disable Gatekeeper globally. Additional [installation notes](docs/INSTALL.md) are currently in Chinese.
 

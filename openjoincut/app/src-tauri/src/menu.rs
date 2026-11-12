@@ -48,6 +48,7 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
         .separator()
         .item(&cutting)
         .item(&action("ob.join", "拼接", Some("Cmd+3"))?)
+        .item(&action("ob.transcode", "转码", Some("Cmd+4"))?)
         .build()?;
     let window = SubmenuBuilder::new(app, "窗口")
         .item(&Native::minimize(app, Some("最小化"))?)

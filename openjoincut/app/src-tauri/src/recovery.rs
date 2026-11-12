@@ -81,7 +81,7 @@ pub fn remember_project(path:String)->Result<(),String>{
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn document()->Project{Project{picture:Default::default(),format:"OpenJoinCut Project".into(),version:2,mode:"cut".into(),files:vec![],selected:None,segments:vec![],mark_in:None,mark_out:None,split:crate::project::Split{by:"count".into(),value:2.},export:crate::preferences::Preferences::default().export}}
+    fn document()->Project{Project{execution:Default::default(),transfer_recovery:String::new(),batch:Default::default(),picture:Default::default(),format:"OpenJoinCut Project".into(),version:2,mode:"cut".into(),files:vec![],selected:None,segments:vec![],mark_in:None,mark_out:None,split:crate::project::Split{by:"count".into(),value:2.},export:crate::preferences::Preferences::default().export}}
     #[test] fn recovery_roundtrip_is_independent_and_bounded(){
         let dir=std::env::temp_dir().join(format!("ob-recovery-test-{}",now()));fs::create_dir_all(&dir).unwrap();
         let original=dir.join("saved.obcut");let mut project=document();crate::project::write(&original,project.clone()).unwrap();let bytes=fs::read(&original).unwrap();

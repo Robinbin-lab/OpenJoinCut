@@ -44,7 +44,7 @@ def write_info(app, minimum):
     info = {
         "CFBundleName": d["product"], "CFBundleDisplayName": d["product"],
         "CFBundleExecutable": "openjoincut-app", "CFBundleIconFile": "OpenJoinCut.icns",
-        "CFBundleIdentifier": "com.openjoincut.desktop", "CFBundlePackageType": "APPL",
+        "CFBundleIdentifier": d.get("identifier", "com.openjoincut.desktop"), "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": d["version"].split("-", 1)[0],
         "CFBundleVersion": str(d["build"]), "LSMinimumSystemVersion": minimum,
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",

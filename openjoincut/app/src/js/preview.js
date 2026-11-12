@@ -42,10 +42,11 @@ async function loadPreview(path, duration) {
   } catch (e) { setStatus(`加载预览失败: ${e}`, "err"); }
 }
 
-function totalDuration() { return files.reduce((a, f) => a + (f.duration || 0), 0); }
-function fileOffset(index) { let a = 0; for (let i = 0; i < index && i < files.length; i++) a += files[i].duration || 0; return a; }
+function totalDuration() { if(appMode==="transcode")return files[Math.max(0,sel)]?.duration||0;return files.reduce((a, f) => a + (f.duration || 0), 0); }
+function fileOffset(index) { if(appMode==="transcode")return 0;let a = 0; for (let i = 0; i < index && i < files.length; i++) a += files[i].duration || 0; return a; }
 function currentIndex() { return files[sel]?.path===currentPath ? sel : files.findIndex(f => f.path === currentPath); }
 function globalToLocal(t) {
+  if(appMode==="transcode")return {index:Math.max(0,sel),local:t};
   let acc = 0;
   for (let i = 0; i < files.length; i++) {
     const d = files[i].duration || 0;
@@ -64,10 +65,10 @@ function renderSeekSegments() {
   box.replaceChildren(); markers.replaceChildren(); timelineParts = [];
   if (!files.length || total <= 0) { paintSeekHead(0, 0); return; }
   if(appMode==="cut")rangeViewStart=Math.max(0,Math.min(total-total/rangeZoom,rangeViewStart));
-  const gap = files.length > 1 ? Math.min(3, width / (files.length * 6)) : 0;
-  const available = Math.max(0, width - gap * (files.length - 1));
+  const gap = appMode!=="transcode" && files.length > 1 ? Math.min(3, width / (files.length * 6)) : 0;
+  const available = Math.max(0, width - gap * ((appMode==="transcode"?0:files.length - 1)));
   let left = 0, start = 0;
-  files.forEach((f, index) => {
+  (appMode==="transcode"?[files[Math.max(0,sel)]]:files).filter(Boolean).forEach((f, index) => {
     const zoomed=appMode==="cut" && rangeZoom>1;
     const duration = zoomed ? total/rangeZoom : f.duration || 0, size = zoomed ? available : available * duration / total;
     if(zoomed)start=rangeViewStart;
@@ -91,6 +92,7 @@ function renderSeekSegments() {
 }
 function timelineXAt(time) {
   if (!timelineParts.length) return 0;
+  if(appMode==="transcode")return Math.max(0,Math.min(timelineParts[0].width,time/Math.max(0.001,totalDuration())*timelineParts[0].width));
   if(appMode==="cut" && timelineParts.length===1){const p=timelineParts[0];return Math.max(0,Math.min(p.width,(time-p.start)/p.duration*p.width));}
   const {index,local} = globalToLocal(time);
   const part = timelineParts[index];
@@ -104,7 +106,7 @@ function paintSeekHead(pos, total) {
   const cur = currentIndex();
   timelineParts.forEach((part, index) => {
     const el = $("seekSegs").children[index];
-    el.classList.toggle("cur", index === cur);
+    el.classList.toggle("cur", appMode==="transcode" || index === cur);
     el.style.setProperty("--played", `${part.duration > 0 ? Math.max(0, Math.min(1, (timelinePosition - part.start) / part.duration)) * 100 : 0}%`);
   });
   $("seek").setAttribute("aria-valuemax", total);

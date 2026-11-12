@@ -1,8 +1,9 @@
 {
   "product": "OpenJoinCut",
-  "version": "0.2.5",
-  "build": 13,
+  "version": "0.3.0",
+  "build": 23,
   "channel": "stable",
   "minimum_macos": "27.0",
-  "macos_arch": "arm64"
+  "macos_arch": "arm64",
+  "identifier": "com.openjoincut.desktop"
 }

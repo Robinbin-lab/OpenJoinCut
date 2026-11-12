@@ -17,7 +17,7 @@ pub(crate) fn qa_config(app:tauri::AppHandle) -> Result<Value, String> {
     let size=w.inner_size().map_err(|e|e.to_string())?.to_logical::<f64>(scale);
     let screen=w.current_monitor().map_err(|e|e.to_string())?.map(|m|{let a=m.work_area();json!({"x":a.position.x,"y":a.position.y,"width":a.size.width,"height":a.size.height,"scale":m.scale_factor()})});
     Ok(json!({"root": root, "ffmpeg": crate::ffmpeg_bin(), "version": env!("CARGO_PKG_VERSION"),
-        "window_size_only":std::env::var_os("OPENJOINCUT_WINDOW_SIZE_QA").is_some(),
+        "agent_only":std::env::var_os("OPENJOINCUT_AGENT_ONLY_QA").is_some(),"window_size_only":std::env::var_os("OPENJOINCUT_WINDOW_SIZE_QA").is_some(),
         "window_position_only":std::env::var_os("OPENJOINCUT_WINDOW_POSITION_QA").is_some(),
         "geometry":{"x":p.x,"y":p.y,"width":size.width,"height":size.height,"screen":screen}}))
 }

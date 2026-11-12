@@ -96,8 +96,16 @@ impl SourceOptions {
     }
 }
 
+#[derive(Debug,Clone,Default,PartialEq)]
+pub struct Timing {pub start:Option<f64>,pub duration:Option<f64>}
+#[derive(Debug,Clone,Default,PartialEq)]
+pub struct Timings {pub nominal_fps:Option<f64>,pub video:Timing,pub audio:std::collections::BTreeMap<u32,Timing>}
+fn timing(v:&Value)->Timing {let number=|k:&str|jstr(v,k).and_then(|s|s.parse::<f64>().ok()).filter(|n|n.is_finite());Timing{start:number("start_time"),duration:number("duration").filter(|n|*n>0.)}}
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaInfo {
+    pub timing:Timings,
+    /// Container sample count only; not a complete-decode frame count or a format fingerprint.
+    pub container_video_frames: Option<u64>,
     pub audio_tracks: Vec<AudioTrack>,
     pub audio_index: Option<u32>,
     pub picture_override: Option<crate::picture::Picture>,
@@ -304,6 +312,8 @@ pub fn parse_probe_json(json: &str, file: &str) -> Result<MediaInfo, ProbeError>
         .unwrap_or(0.0);
 
     Ok(MediaInfo {
+        timing:Timings{nominal_fps:Some(parse_ratio(video["r_frame_rate"].as_str(),0.)).filter(|f|*f>0.),video:timing(video),audio:streams.iter().enumerate().filter(|(_,s)|kind(s)=="audio").map(|(i,s)|(ju32(s,"index").unwrap_or(i as u32),timing(s))).collect()},
+        container_video_frames: jstr(video, "nb_frames").and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0),
         audio_index: audio_tracks.first().map(|t|t.index), audio_tracks, picture_override:None,
         file: file.to_string(),
         duration,
@@ -317,6 +327,11 @@ pub fn parse_probe_json(json: &str, file: &str) -> Result<MediaInfo, ProbeError>
 
 /// 探测单个文件的完整规格。
 pub fn probe(ffprobe: &str, file: &str) -> Result<MediaInfo, ProbeError> {
+    probe_with_diagnostics(ffprobe, file).map(|(info, log)| {crate::diagnostics::observe_probe(file,log);info})
+}
+
+/// Reuses the normal metadata probe while retaining bounded stderr on exit0.
+pub fn probe_with_diagnostics(ffprobe: &str, file: &str) -> Result<(MediaInfo, crate::diagnostics::LogSummary), ProbeError> {
     let out = crate::proc::command(ffprobe)
         .args([
             "-v", "error",
@@ -324,7 +339,7 @@ pub fn probe(ffprobe: &str, file: &str) -> Result<MediaInfo, ProbeError> {
             "-show_format",
             "-show_streams",
             "-show_entries",
-            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,duration,nb_frames:stream_tags=rotate,language,title:stream_side_data=rotation:format=duration,format_name",
+            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,start_time,duration,nb_frames:stream_tags=rotate,language,title:stream_side_data=rotation:format=duration,format_name",
             file,
         ])
         .output()
@@ -338,12 +353,27 @@ pub fn probe(ffprobe: &str, file: &str) -> Result<MediaInfo, ProbeError> {
     }
 
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_probe_json(&text, file)
+    let info = parse_probe_json(&text, file)?;
+    let mut log = crate::diagnostics::LogSummary::default();
+    log.capture_complete = true;
+    for line in String::from_utf8_lossy(&out.stderr).lines() { log.observe_probe_error(line); }
+    Ok((info, log))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn mock_probe_retains_exit_zero_chapter_error_without_invoking_ffprobe() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder=crate::workdir::create(None,"mock-probe-diagnostic").unwrap();let fake=folder.join("probe-fixture.sh");
+        std::fs::write(&fake,b"#!/bin/sh\nprintf '%s\\n' '{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"width\":1280,\"height\":720,\"nb_frames\":\"70314\"}],\"format\":{\"duration\":\"330\",\"format_name\":\"mp4\"}}'\nprintf '%s\\n' '[mov @ mock] Referenced QT chapter track not found' >&2\n").unwrap();
+        std::fs::set_permissions(&fake,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (info,log)=probe_with_diagnostics(fake.to_str().unwrap(),"/mock/no-media-read.mp4").unwrap();
+        assert_eq!(info.container_video_frames,Some(70314));assert!(log.capture_complete);assert_eq!(log.chapter_reference_error_lines,1);
+        std::fs::remove_file(fake).unwrap();std::fs::remove_dir(folder).unwrap();
+    }
 
     const SAMPLE: &str = r#"{
       "streams": [
@@ -371,6 +401,18 @@ mod tests {
         assert_eq!(m.video.extradata_size, 41);
         assert_eq!(m.audio.as_ref().unwrap().sample_rate, 48000);
         assert!((m.duration - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn container_frame_count_is_optional_metadata_not_a_decoded_count() {
+        let mut value:Value=serde_json::from_str(SAMPLE).unwrap();
+        assert_eq!(parse_probe_json(SAMPLE,"input.mp4").unwrap().container_video_frames,None);
+        value["streams"][0]["nb_frames"]="70328".into();
+        assert_eq!(parse_probe_json(&value.to_string(),"input.mp4").unwrap().container_video_frames,Some(70328));
+        for unknown in ["N/A","0","-1",""] {
+            value["streams"][0]["nb_frames"]=unknown.into();
+            assert_eq!(parse_probe_json(&value.to_string(),"input.mp4").unwrap().container_video_frames,None);
+        }
     }
 
     #[test]

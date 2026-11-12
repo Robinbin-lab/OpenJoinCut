@@ -394,6 +394,8 @@ mod tests {
 
     fn media(w: u32, h: u32, fps: f64, with_audio: bool) -> MediaInfo {
         MediaInfo {
+            timing:Default::default(),
+            container_video_frames: None,
             audio_tracks:vec![], audio_index:None, picture_override:None,
             file: format!("{w}x{h}_{fps}_{with_audio}.mp4"),
             duration: 5.0,

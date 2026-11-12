@@ -43,7 +43,6 @@ fn headers_safe(ffmpeg:&str,path:&str,cancel:Option<&CancelToken>)->Result<bool,
  let ids:Vec<_>=text.lines().filter(|l|l.contains("seq_parameter_set_id")||l.contains("pic_parameter_set_id")).collect();
  Ok(out.status.success()&&!ids.is_empty()&&ids.iter().all(|l|l.split('=').next_back().is_some_and(|v|v.trim()=="0"))&&text.lines().any(|l|l.contains("nal_unit_type")&&l.split('=').next_back().is_some_and(|v|v.trim()=="5")))
 }
-struct Temp(std::path::PathBuf);impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo>,output:&str,opts:&TimelineOptions,progress:&mut impl FnMut(f64))->Result<Report,MergeError>{
  let fail=|reason:&str|Report{fallback_reason:Some(reason.into()),..Default::default()};
  let Some(first)=items.first() else{return Ok(fail("没有截取区间"));};
@@ -51,8 +50,7 @@ pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo
  let info=infos.get(&first.file).ok_or_else(||MergeError::Io("缺少素材信息".into()))?;
  let ext=Path::new(output).extension().and_then(|s|s.to_str()).unwrap_or("mp4");
  if let Some(reason)=unavailable(info,opts,ext){return Ok(fail(&reason));}
- let work=Temp(crate::workdir::create(None,"ojc_exact")?);
- let result=(||{
+ let result=crate::workdir::with_owned(None,"ojc_exact",|work|{
   let packets=scan(ffmpeg,&info.file,opts.cancel.as_ref())?;let fps=info.video.fps;
   if packets.is_empty()||!packets[0].2||packets.iter().enumerate().any(|(n,(p,d,_))|!p.is_finite()||!d.is_finite()||(p-d).abs()>0.00002||(*p-n as f64/fps).abs()>0.00002){return Ok(fail("检测到 B 帧、变帧率或异常时间戳，改用帧精确编码"));}
   if !headers_safe(ffmpeg,&info.file,opts.cancel.as_ref())?{return Ok(fail("视频参数集或关键帧超出已验证范围，改用帧精确编码"));}
@@ -69,7 +67,7 @@ pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo
   if report.copied_frames==0{return Ok(fail("区间内没有可直接拷贝的完整 GOP，使用帧精确编码"));}
   progress(0.08);let total_frames=report.copied_frames+report.encoded_frames;let mut list=String::new();let mut completed=0;let mut boundary=None;
   for (index,(a,b,copy)) in pieces.iter().enumerate(){
-   let name=format!("part_{index}.ts");let path=work.0.join(&name);let duration=(*b-*a) as f64/fps;
+   let name=format!("part_{index}.ts");let path=work.join(&name)?;let duration=(*b-*a) as f64/fps;
    let mut command=args(&["-v","warning","-y","-ss",&format!("{:.9}",*a as f64/fps),"-i",&info.file,"-t",&format!("{duration:.9}"),"-map","0:v:0","-an"]);
    if *copy{command.extend(args(&["-c:v","copy"]));}else{command.extend(args(&["-c:v","libx264","-profile:v","baseline","-bf","0","-pix_fmt","yuv420p","-crf",&opts.encode.quality.unwrap_or(18).to_string(),"-preset","fast","-x264-params","sps-id=16:repeat-headers=1"]));}
    command.extend(args(&["-f","mpegts",&path.to_string_lossy()]));
@@ -78,15 +76,15 @@ pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo
    if *copy&&!headers_safe(ffmpeg,&path.to_string_lossy(),opts.cancel.as_ref())?{return Ok(fail("复制段未从已验证的 IDR 开始，改用帧精确编码"));}
    list.push_str(&format!("file '{name}'\n"));completed+=b-a;progress(0.08+0.62*completed as f64/total_frames as f64);
   }
-  let list_path=work.0.join("segments.txt");std::fs::write(&list_path,list).map_err(|e|MergeError::Io(e.to_string()))?;
+  let list_path=work.join("segments.txt")?;std::fs::write(&list_path,list).map_err(|e|MergeError::Io(e.to_string()))?;
   // Declare every SPS/PPS in avcC, including a tail-only encoded boundary. Merely
   // inserting new parameter sets mid-stream is insufficient for system decoders.
-  let pictures=work.0.join("pictures.h264");
+  let pictures=work.join("pictures.h264")?;
   crate::timeline::run(ffmpeg,&args(&["-v","warning","-y","-f","concat","-safe","0","-i",&list_path.to_string_lossy(),"-map","0:v:0","-c:v","copy","-bsf:v","h264_mp4toannexb","-f","h264",&pictures.to_string_lossy()]),"精确高速：汇集码流",0.,opts.cancel.as_ref(),&mut |_|{})?;
-  let combined=work.0.join("combined.h264");let mut combined_file=std::fs::File::create(&combined).map_err(|e|MergeError::Io(e.to_string()))?;
+  let combined=work.join("combined.h264")?;let mut combined_file=std::fs::File::create(&combined).map_err(|e|MergeError::Io(e.to_string()))?;
   let mut header_inputs=vec![std::path::PathBuf::from(&info.file)];if let Some(path)=boundary{header_inputs.push(path);}
   for (n,input) in header_inputs.iter().enumerate(){
-   let header=work.0.join(format!("headers_{n}.h264"));
+   let header=work.join(format!("headers_{n}.h264"))?;
    crate::timeline::run(ffmpeg,&args(&["-v","warning","-y","-i",&input.to_string_lossy(),"-map","0:v:0","-c:v","copy","-frames:v","1","-bsf:v","h264_mp4toannexb,filter_units=pass_types=7|8","-f","h264",&header.to_string_lossy()]),"精确高速：系统解码参数",0.,opts.cancel.as_ref(),&mut |_|{})?;
    let mut input=std::fs::File::open(header).map_err(|e|MergeError::Io(e.to_string()))?;std::io::copy(&mut input,&mut combined_file).map_err(|e|MergeError::Io(e.to_string()))?;
   }
@@ -96,7 +94,7 @@ pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo
   }}drop(combined_file);
   // Stage next to the destination so committing is an atomic rename on its volume.
   let parent=Path::new(output).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-  let stage=Temp(crate::workdir::create(Some(parent),"ojc_exact_export")?);let staged=stage.0.join(format!("result.{ext}"));
+  return crate::workdir::with_owned(Some(parent),"ojc_exact_export",|stage|{let staged=stage.join(format!("result.{ext}"))?;
   let mut command=args(&["-v","warning","-y","-r",&fps.to_string(),"-f","h264","-i",&combined.to_string_lossy()]);
   let mut filters=vec![];
   if info.audio.is_some(){for (n,(start,duration)) in ranges.iter().enumerate(){
@@ -115,6 +113,7 @@ pub fn attempt(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo
   if !decoded.status.success()||!decoded.stderr.is_empty(){return Ok(fail("接缝解码验证未通过，改用帧精确编码"));}
   if opts.cancel.as_ref().is_some_and(CancelToken::is_cancelled){return Err(MergeError::Cancelled);}
   std::fs::rename(staged,output).map_err(|e|MergeError::Io(e.to_string()))?;progress(1.);Ok(report)
- })();
+ });
+ });
  match result {Err(MergeError::Cancelled)=>Err(MergeError::Cancelled),Err(_)=>Ok(fail("精确高速验证未通过，已改用帧精确编码")),ok=>ok}
 }

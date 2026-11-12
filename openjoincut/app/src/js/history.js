@@ -15,7 +15,7 @@ function historyLabel(a,b){
 }
 function resetHistory(){editHistory=[{...historyState(),label:"初始状态"}];historyIndex=0;historyLastTime=0;paintHistory();}
 function historyCommit(){
-  if(!projectInitialized||historyRestoring||projectWorking||mediaImporting||!editHistory.length)return;
+  if(!projectInitialized||busy||historyRestoring||projectWorking||mediaImporting||!editHistory.length)return;
   const state=historyState(),previous=editHistory[historyIndex];
   if(projectFingerprint(state.document)===projectFingerprint(previous.document)){paintHistory();return;}
   const label=historyLabel(previous.document,state.document),now=Date.now();

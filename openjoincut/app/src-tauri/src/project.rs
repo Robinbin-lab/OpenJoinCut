@@ -45,12 +45,23 @@ pub struct ExportSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    #[serde(default)]pub execution:openjoincut_engine::staging::Execution,
+    #[serde(default)]pub transfer_recovery:String,
+    #[serde(default)]
+    pub batch: BatchDocument,
     #[serde(default)]
     pub picture: openjoincut_engine::picture::Picture,
     pub format: String, pub version: u32, pub mode: String, pub files: Vec<MediaRef>,
     pub selected: Option<usize>, pub segments: Vec<Interval>,
     pub mark_in: Option<f64>, pub mark_out: Option<f64>, pub split: Split,
     pub export: ExportSettings,
+}
+#[derive(Debug,Clone,Default,Serialize,Deserialize,PartialEq)]
+#[serde(default,deny_unknown_fields)]
+pub struct BatchDocument {
+    pub settings:openjoincut_engine::batch::Settings,
+    pub jobs:Vec<openjoincut_engine::batch::Job>,
+    pub key:String,
 }
 fn one_of(value: &str, values: &[&str]) -> bool { values.contains(&value) }
 fn bounded(value: f64, min: f64, max: f64) -> bool { value.is_finite() && value >= min && value <= max }
@@ -60,9 +71,18 @@ fn local_absolute(path: &str) -> bool {
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
         if !one_of(&self.format, &["OpenJoinCut Project", "OpenBandicut Project"]) { return Err("不是 OpenJoinCut 工程文件".into()); }
-        if !matches!(self.version,1|2|3|4|5) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
+        if !matches!(self.version,1|2|3|4|5|6|7|8|9) { return Err(format!("不支持的工程版本 {}，请使用匹配的 OpenJoinCut 版本", self.version)); }
+        self.execution.validate()?;if self.transfer_recovery.len()>8192||self.transfer_recovery.contains('\0'){return Err("工程中转恢复路径无效".into())}
         self.picture.validate()?;
-        if !one_of(&self.mode, &["join","cut","split"]) || self.files.len() > 1000 || (self.mode != "join" && self.files.len() > 1) {
+        self.batch.settings.validate()?;
+        if self.batch.key.len()>1024*1024 || self.batch.jobs.len()>self.files.len() {return Err("工程转码队列无效".into());}
+        let mut seen=std::collections::HashSet::new();
+        for j in &self.batch.jobs {
+            if j.index>=self.files.len() || !seen.insert(j.index) || self.files[j.index].path!=j.input || !local_absolute(&j.output) || j.output.len()>8192 || j.output.contains('\0') || !["pending","running","done","error","cancelled","skipped","save_error","cleanup_pending","source_damaged","output_invalid","review_required"].contains(&j.status.as_str()) || !bounded(j.duration,0.,8640000.) || !bounded(j.progress,0.,100.) || j.error.len()>65536 || j.timing_status.len()>64 || j.timing_reason.len()>1024 || j.transfer_recovery.len()>8192 || j.transfer_recovery.contains('\0') || j.stage.len()>64 || j.retained_output.len()>8192 || j.retained_output.contains('\0') || (!j.retained_output.is_empty() && !local_absolute(&j.retained_output)) {
+                return Err("工程转码任务或状态无效".into());
+            }
+        }
+        if !one_of(&self.mode, &["join","cut","split","transcode"]) || self.files.len() > 1000 || (!matches!(self.mode.as_str(),"join"|"transcode") && self.files.len() > 1) {
             return Err("工程模式或素材数量无效".into());
         }
         if self.selected.is_some_and(|i| i >= self.files.len()) { return Err("工程选中素材序号无效".into()); }
@@ -102,7 +122,7 @@ pub fn read(path: &Path) -> Result<Project, String> {
     // Check the version before decoding fields, so a newer schema has a useful error.
     let header: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("工程文件损坏或 JSON 格式错误：{e}"))?;
     if !header.get("format").and_then(|v| v.as_str()).is_some_and(|s| one_of(s, &["OpenJoinCut Project", "OpenBandicut Project"])) { return Err("不是 OpenJoinCut 工程文件".into()); }
-    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2|3|4|5)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
+    if !matches!(header.get("version").and_then(|v| v.as_u64()), Some(1|2|3|4|5|6|7|8|9)) { return Err("不支持的工程版本，请使用匹配的 OpenJoinCut 版本".into()); }
     let project: Project = serde_json::from_value(header).map_err(|e| format!("工程数据不完整或字段无效：{e}"))?;
     project.validate()?;
     Ok(project)
@@ -222,6 +242,19 @@ mod tests {
         }
     }
     impl Drop for Fixture {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn batch_queue_roundtrip_and_old_schemas_default_safely(){
+        let f=Fixture::new();let mut doc=f.project();doc.version=6;doc.mode="transcode".into();doc.files.push(doc.files[0].clone());
+        doc.batch.settings.folder=f.0.to_string_lossy().into_owned();
+        doc.batch.settings.audio_mode="aac".into();doc.batch.settings.sample_rate=Some(44100);
+        doc.batch.jobs=vec![openjoincut_engine::batch::Job{warnings:vec![],diagnostics:None,index:0,input:doc.files[0].path.clone(),output:f.0.join("done.mp4").to_string_lossy().into_owned(),status:"done".into(),error:String::new(),duration:10.,progress:100.,output_bytes:4000,timing_status:String::new(),timing_reason:String::new(),repair_applied:false,stage:String::new(),retained_output:String::new(),transfer_recovery:String::new(),transfer:None,timings_ms:Default::default()}];
+        doc.batch.jobs[0].warnings.push(openjoincut_engine::diagnostics::Warning{code:"INPUT_DECODE_ERROR".into(),message:"输入码流解析报告错误，需复核".into()});
+        doc.batch.jobs[0].diagnostics=Some(Default::default());
+        let p=f.0.join("batch.obcut");let saved=write(&p,doc.clone()).unwrap();assert_eq!(read(&p).unwrap(),saved);
+        doc.batch.jobs[0].index=99;assert!(doc.validate().is_err());
+        let mut value=serde_json::to_value(f.project()).unwrap();value.as_object_mut().unwrap().remove("batch");
+        for v in 1..=5 {value["version"]=v.into();std::fs::write(&p,serde_json::to_vec(&value).unwrap()).unwrap();assert_eq!(read(&p).unwrap().batch,BatchDocument::default());}
+    }
     #[test]
     fn source_audio_and_picture_roundtrip_and_invalid_choice_rejected() {
         let f=Fixture::new();let p=f.0.join("audio.obcut");let mut doc=f.project();doc.version=3;

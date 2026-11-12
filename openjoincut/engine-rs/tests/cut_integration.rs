@@ -181,6 +181,8 @@ fn copy_mode_reports_snapped_starts() {
 fn empty_segments_rejected() {
     let opts = CutOptions { mode_copy: true, ..Default::default() };
     let info = openjoincut_engine::probe::MediaInfo {
+        timing:Default::default(),
+        container_video_frames: None,
         audio_tracks:vec![], audio_index:None, picture_override:None,
         file: "x".into(),
         duration: 10.0,

@@ -17,7 +17,7 @@
 //! （TS 内联 SPS/PPS，能安全处理不同参数的片段）。
 
 use std::collections::HashMap;
-use std::process::Stdio;
+
 
 use crate::cancel::CancelToken;
 use crate::command::{audio_encode_args, encoder_args, EncodeOptions};
@@ -70,6 +70,7 @@ impl ItemAction {
 
 #[derive(Debug, Clone, Default)]
 pub struct TimelineOptions {
+    pub work_dir:Option<std::path::PathBuf>,
     pub exact_fast: bool,
     pub target: Option<TargetOverride>,
     pub encode: EncodeOptions,
@@ -83,6 +84,7 @@ pub struct TimelineOptions {
 
 #[derive(Debug, Clone)]
 pub struct TimelineResult {
+    pub diagnostics:crate::diagnostics::OperationReport,
     pub exact_cut: Option<crate::exact_cut::Report>,
     pub output: String,
     pub elapsed_ms: u128,
@@ -300,85 +302,7 @@ pub fn build_concat(out: &str, list_file: &str) -> Vec<String> {
 
 /* --------------------------- 执行 --------------------------- */
 
-pub(crate) fn run(
-    ffmpeg: &str,
-    args: &[String],
-    stage: &str,
-    total: f64,
-    cancel: Option<&CancelToken>,
-    mut on_progress: impl FnMut(f64),
-) -> Result<(), MergeError> {
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(MergeError::Cancelled);
-    }
-    let mut child = crate::proc::command(ffmpeg)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| MergeError::Spawn(e.to_string()))?;
-
-    let (tx, rx) = std::sync::mpsc::channel::<f64>();
-    let out_h = child.stdout.take().map(|o| {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(o).lines().map_while(Result::ok) {
-                if let Some(v) = line.trim().strip_prefix("out_time_us=") {
-                    if let Ok(us) = v.parse::<u64>() {
-                        if tx.send(us as f64 / 1e6).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })
-    });
-    let err_h = child.stderr.take().map(|e| {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let mut b = String::new();
-            for line in std::io::BufReader::new(e).lines().map_while(Result::ok) {
-                b.push_str(&line);
-                b.push('\n');
-            }
-            b
-        })
-    });
-
-    let mut cancelled = false;
-    let status = loop {
-        while let Ok(t) = rx.try_recv() {
-            if total > 0.0 {
-                on_progress((t / total).clamp(0.0, 1.0));
-            }
-        }
-        if !cancelled && cancel.is_some_and(|c| c.is_cancelled()) {
-            cancelled = true;
-            let _ = child.kill();
-        }
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
-            Err(e) => return Err(MergeError::Spawn(e.to_string())),
-        }
-    };
-    if let Some(h) = out_h {
-        let _ = h.join();
-    }
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    if cancelled {
-        return Err(MergeError::Cancelled);
-    }
-    if !status.success() {
-        return Err(MergeError::Ffmpeg {
-            stage: stage.to_string(),
-            code: status.code(),
-            stderr,
-        });
-    }
-    Ok(())
-}
-
+pub(crate) fn run(ffmpeg:&str,args:&[String],stage:&str,total:f64,cancel:Option<&CancelToken>,progress:impl FnMut(f64))->Result<(),MergeError>{crate::run_ffmpeg(ffmpeg,args,stage,total,cancel,progress)}
 
 /// 渲染整条时间轴。`infos` 需覆盖 `items` 里出现的所有文件。
 pub fn render_timeline(
@@ -389,7 +313,29 @@ pub fn render_timeline(
     opts: &TimelineOptions,
     mut on_progress: impl FnMut(f64),
 ) -> Result<TimelineResult, MergeError> {
-    render_timeline_impl(ffmpeg,items,infos,output,opts,&mut on_progress)
+    if items.is_empty(){return Err(MergeError::NoInputs);}
+    crate::output::protect_inputs(output,items.iter().map(|i|i.file.as_str()))?;
+    if !std::path::Path::new(output).parent().unwrap_or(std::path::Path::new(".")).is_dir(){return Err(MergeError::Io("输出目录不存在，请先选择已有目录".into()));}
+    let scope=crate::diagnostics::Scope::new(items.iter().map(|i|i.file.clone()).collect());
+    let mut staged=crate::output::StagedOutput::new(output)?;let path=staged.path();
+    let result=render_timeline_impl(ffmpeg,items,infos,&path,opts,&mut on_progress);
+    let mut result=match result{Ok(r)=>r,Err(e)=>{if let Err(c)=staged.cleanup(){return Err(MergeError::Io(format!("{e}；{c}")));}return Err(e)}};
+    staged.accept_written_file(std::path::Path::new(&path).file_name().unwrap().to_str().unwrap())?;staged.retain()?;
+    let first=infos.get(&items[0].file).ok_or(MergeError::NoInputs)?;
+    let duration=items.iter().enumerate().map(|(n,i)|i.end-result.snapped.iter().find(|(j,_,_)|*j==n).map(|(_,_,to)|*to).unwrap_or(i.start)).sum::<f64>()/crate::command::normalize_speed(opts.encode.speed);
+    let mut expected=crate::output_check::Expected::source(first,output,duration);
+    if result.actions.iter().any(|a|*a==ItemAction::Transcode){
+        let hw=crate::Hardware::forced(opts.hw_family.as_deref().unwrap_or("cpu"));
+        let mut distinct=Vec::new();for i in items{if !distinct.iter().any(|v:&MediaInfo|v.file==i.file){distinct.push(infos[&i.file].clone());}}
+        let target=crate::picture::export_plan(&distinct,crate::Mode::Encode,&hw,opts.target.as_ref(),opts.encode.speed,false,&expected.container,&opts.encode.picture).map_err(MergeError::Io)?.target;
+        expected.target(&target,distinct.iter().any(|i|i.audio.is_some()));
+        if !result.actions.iter().all(|a|*a==ItemAction::Transcode)&&opts.target.as_ref().is_none_or(|o|o.fps.is_none()){expected.fps=None;}
+    }else if result.exact_cut.as_ref().is_some_and(|r|r.fallback_reason.is_none())&&first.audio.is_some(){expected.audio=Some(("aac".into(),2,48000));}
+    let (check,_,_)=crate::output_check::inspect(&crate::probe::ffprobe_from_ffmpeg(ffmpeg),&path,&expected)?;crate::output_check::require(&check,&path)?;
+    result.diagnostics=scope.report();result.diagnostics.warnings.extend(check.warnings.clone());result.diagnostics.basic_check=Some(check);
+    if result.diagnostics.needs_review(){return Err(MergeError::Io(format!("时间轴处理存在重要异常，成片保留：{path}；{}",serde_json::to_string(&result.diagnostics).unwrap_or_default())));}
+    staged.commit()?;staged.release();if let Some(n)=staged.cleanup_after_save(){result.diagnostics.warnings.push(crate::diagnostics::Warning{code:"TEMP_CLEANUP_PENDING".into(),message:n.message});}
+    result.output=output.into();Ok(result)
 }
 fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,MediaInfo>,output:&str,opts:&TimelineOptions,mut on_progress:&mut dyn FnMut(f64))->Result<TimelineResult,MergeError>{
     crate::output::protect_inputs(output, items.iter().map(|item| item.file.as_str()))?;
@@ -402,17 +348,17 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
     let started = std::time::Instant::now();
     if opts.exact_fast {
         let report=crate::exact_cut::attempt(ffmpeg,items,infos,output,opts,&mut on_progress)?;
-        if report.fallback_reason.is_none(){return Ok(TimelineResult {exact_cut:Some(report),output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions:vec![ItemAction::TrimCopy;items.len()],snapped:vec![]});}
+        if report.fallback_reason.is_none(){return Ok(TimelineResult {diagnostics:Default::default(),exact_cut:Some(report),output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions:vec![ItemAction::TrimCopy;items.len()],snapped:vec![]});}
         let mut fallback=opts.clone();fallback.exact_fast=false;fallback.force_encode=true;
         let parent=std::path::Path::new(output).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-        let work=crate::workdir::create(Some(parent),"ojc_exact_fallback")?;
-        let staged=work.join(std::path::Path::new(output).file_name().unwrap());
+        let work=crate::workdir::OwnedWork::create(Some(parent),"ojc_exact_fallback")?;
+        let staged=work.join(std::path::Path::new(output).file_name().unwrap())?;
         let result=render_timeline_impl(ffmpeg,items,infos,&staged.to_string_lossy(),&fallback,&mut |p|on_progress(0.8+0.2*p));
         let result=result.and_then(|mut r|{std::fs::rename(&staged,output).map_err(|e|MergeError::Io(e.to_string()))?;r.output=output.into();r.elapsed_ms=started.elapsed().as_millis();r.exact_cut=Some(report);Ok(r)});
-        let _=std::fs::remove_dir_all(work);return result;
+        work.cleanup_notice();return result;
     }
 
-    // 基准规格：取出现次数最多的源（可用 override 覆盖）
+    // 基准规格：首个源（可用 override 覆盖）
     let distinct: Vec<MediaInfo> = {
         let mut seen = std::collections::HashSet::new();
         items
@@ -493,9 +439,9 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
         let args = crate::command::build_encode_timeline(&plan, output, &opts.encode, &ranges);
         run(ffmpeg, &args, "encode timeline", total, opts.cancel.as_ref(), &mut on_progress)?;
         on_progress(1.0);
-        return Ok(TimelineResult {exact_cut:None,output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions,snapped:vec![]});
+        return Ok(TimelineResult {diagnostics:Default::default(),exact_cut:None,output:output.into(),elapsed_ms:started.elapsed().as_millis(),items:items.to_vec(),actions,snapped:vec![]});
     }
-    let work = crate::workdir::create(None, "ob_timeline")?;
+    let work = crate::workdir::OwnedWork::create(opts.work_dir.as_deref(), "ob_timeline")?;
     let mut snapped = Vec::new();
 
     let result = (|| -> Result<(), MergeError> {
@@ -522,7 +468,7 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
                 }
             }
 
-            let seg = work.join(format!("seg_{idx:05}.ts"));
+            let seg = work.join(format!("seg_{idx:05}.ts"))?;
             let seg_str = seg.to_string_lossy().into_owned();
             let args = build_item_segment(info, &eff, actions[idx], &base, &seg_str, opts);
             run(
@@ -536,7 +482,7 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
             parts.push(seg_str);
         }
 
-        let list = work.join("concat.txt");
+        let list = work.join("concat.txt")?;
         let body = parts
             .iter()
             .map(|p| format!("file '{}'", p.replace('\\', "/").replace('\'', "'\\''")))
@@ -547,11 +493,12 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
         run(ffmpeg, &args, "concat", total, opts.cancel.as_ref(), &mut on_progress)
     })();
 
-    let _ = std::fs::remove_dir_all(&work);
+    work.cleanup_notice();
     result?;
     on_progress(1.0);
 
     Ok(TimelineResult {
+        diagnostics:Default::default(),
         exact_cut:None,
         output: output.to_string(),
         elapsed_ms: started.elapsed().as_millis(),
@@ -583,6 +530,8 @@ mod tests {
 
     fn media(name: &str, w: u32, h: u32, fps: f64, dur: f64) -> MediaInfo {
         MediaInfo {
+            timing:Default::default(),
+            container_video_frames: None,
             audio_tracks:vec![], audio_index:None, picture_override:None,
             file: name.into(),
             duration: dur,

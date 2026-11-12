@@ -66,10 +66,8 @@ fn native_flags<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, flags: i32, c
     let paths:Vec<CString>=inputs.iter().map(|i|CString::new(i.file.as_str()).map_err(io)).collect::<Result<_,_>>()?;
     let pointers:Vec<_>=paths.iter().map(|s|s.as_ptr()).collect();
     let parent=Path::new(output).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    struct Staging(std::path::PathBuf);
-    impl Drop for Staging { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
-    let stage=Staging(crate::workdir::create(Some(parent),".openjoincut-export")?);
-    let staged=stage.0.join(format!("output.{}",Path::new(output).extension().and_then(|s|s.to_str()).unwrap_or("mp4")));
+    return crate::workdir::with_owned(Some(parent),".openjoincut-export",|stage|{
+    let staged=stage.join(format!("output.{}",Path::new(output).extension().and_then(|s|s.to_str()).unwrap_or("mp4")))?;
     let destination=CString::new(staged.to_string_lossy().as_bytes()).map_err(io)?;
     let sar:Vec<i32>=inputs[0].video.sar.split(':').filter_map(|s|s.parse().ok()).collect();
     let (sn,sd)=if sar.len()==2&&sar[0]>0&&sar[1]>0{(sar[0],sar[1])}else{(1,1)};
@@ -90,6 +88,7 @@ fn native_flags<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, flags: i32, c
         },
     };
     result
+    });
 }
 
 #[cfg(not(target_os="macos"))]

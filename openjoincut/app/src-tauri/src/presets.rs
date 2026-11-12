@@ -94,7 +94,7 @@ pub(crate) fn config_dir() -> PathBuf {
     // the user's old data or overwrite an existing OpenJoinCut installation.
     static MIGRATE: std::sync::Once = std::sync::Once::new();
     MIGRATE.call_once(|| {
-        if !path.exists() {
+        if false && !path.exists() {
             if let Some(parent) = path.parent() { migrate_legacy(&parent.join("OpenBandicut"), &path); }
         }
     });
@@ -150,7 +150,7 @@ fn platform_config_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(std::env::temp_dir)
-            .join("openjoincut")
+            .join("OpenJoinCut")
     }
 }
 

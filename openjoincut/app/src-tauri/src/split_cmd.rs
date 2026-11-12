@@ -10,6 +10,7 @@ use crate::{ffmpeg_bin, hardware_cached, to_override, AppState, TargetReq};
 
 #[derive(Deserialize)]
 pub(crate) struct SplitRequest {
+    #[serde(default)]execution:openjoincut_engine::staging::Execution,
     #[serde(default)]
     encoding_profile: String,
     #[serde(default)]
@@ -42,6 +43,7 @@ pub(crate) struct SplitRequest {
 
 #[derive(Serialize)]
 pub(crate) struct SplitSummaryDto {
+    diagnostics:Option<serde_json::Value>,
     exact_cuts:Vec<openjoincut_engine::exact_cut::Report>,
     outputs: Vec<String>,
     output_bytes: u64,
@@ -90,6 +92,7 @@ pub(crate) async fn split_file(
     }
 
     let opts = SplitOptions {
+        work_dir:None,
         exact_fast:req.exact_fast,
         target: to_override(req.target.as_ref()),
         encode: EncodeOptions {
@@ -113,15 +116,14 @@ pub(crate) async fn split_file(
     let app_p = app.clone();
     let ffmpeg_p = ffmpeg.clone();
 
+    let execution=req.execution;let destination=req.output.clone().unwrap_or_else(||file.clone());
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut last = -1i32;
-        run_split(&ffmpeg_p, &file, &info, by, &ext, &opts, req.output.as_deref(), |p| {
-            let pct = (p * 100.0).round() as i32;
-            if pct != last {
-                last = pct;
-                let _ = app_p.emit("merge-progress", pct);
-            }
-        })
+        let started=std::time::Instant::now();let mut transit=crate::transfer::prepare(&app_p,&execution,&[file.clone()],&destination,&token)?;
+        let mut info=info;let mut opts=opts;let file=if let Some(t)=transit.as_ref(){info.file=t.record.copies[0].clone();opts.work_dir=Some(t.record.root.clone().into());t.record.copies[0].clone()}else{file};
+        let local=if let Some(t)=transit.as_mut(){Some(t.local_output(&destination)?)}else{req.output};
+        let mut last=-1;let mut result=run_split(&ffmpeg_p,&file,&info,by,&ext,&opts,local.as_deref(),|p|{let pct=(p*100.).round() as i32;if pct!=last{last=pct;let _=app_p.emit("merge-progress",pct);}})?;
+        if let Some(t)=transit.as_mut(){t.ready(&result.outputs,&destination)?;let out=crate::transfer::finish(&app_p,t,&ffmpeg_p,&token)?;result.outputs=out.outputs;}
+        result.elapsed_ms=started.elapsed().as_millis();Ok::<_,openjoincut_engine::MergeError>(result)
     })
     .await
     .map_err(|e| format!("任务调度失败: {e}"))?;
@@ -135,6 +137,7 @@ pub(crate) async fn split_file(
                 .sum();
             let _ = app.emit("split-done", &r.outputs);
             Ok(SplitSummaryDto {
+                diagnostics:Some(serde_json::json!({"parts":r.diagnostics})),
                 exact_cuts:r.exact_cuts,
                 part_count: r.outputs.len(),
                 outputs: r.outputs,
@@ -144,7 +147,7 @@ pub(crate) async fn split_file(
             })
         }
         Err(openjoincut_engine::MergeError::Cancelled) => Ok(SplitSummaryDto {
-            exact_cuts:vec![],
+            diagnostics:None,exact_cuts:vec![],
             outputs: vec![],
             output_bytes: 0,
             part_count: 0,

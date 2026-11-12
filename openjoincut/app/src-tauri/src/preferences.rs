@@ -8,6 +8,10 @@ use crate::{AppState, project::{ExportSettings, Output, Project, Split}};
 #[serde(default)]
 pub struct Preferences {
     pub version: u32,
+    pub agent_control_enabled:bool,
+    pub batch_skip_unsupported:bool,
+    pub ssd_work_dir:String,
+    #[serde(deserialize_with="legacy_copy_verification")] pub ssd_verification:String,
     pub confirm_overwrite: bool,
     pub hardware_decode: bool,
     pub deinterlace: bool,
@@ -17,7 +21,7 @@ pub struct Preferences {
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { version:1, confirm_overwrite:true, hardware_decode:true, deinterlace:false,
+        Self { version:1,agent_control_enabled:false,batch_skip_unsupported:false,ssd_work_dir:String::new(),ssd_verification:"sha256".into(), confirm_overwrite:true, hardware_decode:true, deinterlace:false,
             warn_fast_unavailable:true, warn_keyframe_cut:true,
             export:ExportSettings { encoding_profile:String::new(),baseline_index:None,exact_fast:false, mode:"auto".into(),format:"mp4".into(),codec:String::new(),hw:"auto".into(),
                 width:None,height:None,fps:None,quality:None,bitrate_kbps:None,audio_bitrate_kbps:Some(192),
@@ -28,8 +32,10 @@ impl Default for Preferences {
 }
 impl Preferences {
     pub fn validate(&self) -> Result<(), String> {
+        if !["quick","sha256"].contains(&self.ssd_verification.as_str())||self.ssd_work_dir.contains('\0')||!self.ssd_work_dir.is_empty()&&!Path::new(&self.ssd_work_dir).is_absolute(){return Err("SSD 默认目录或校验设置无效".into())}
+        #[cfg(not(unix))]if self.agent_control_enabled{return Err("本轮 Agent 接口仅支持 Mac 测试版，Windows 尚未验收".into())}
         if self.version!=1 { return Err("不支持的设置版本".into()); }
-        Project{picture:Default::default(),format:"OpenJoinCut Project".into(),version:1,mode:"join".into(),files:vec![],selected:None,
+        Project{execution:Default::default(),transfer_recovery:String::new(),batch:Default::default(),picture:Default::default(),format:"OpenJoinCut Project".into(),version:1,mode:"join".into(),files:vec![],selected:None,
             segments:vec![],mark_in:None,mark_out:None,split:Split{by:"count".into(),value:2.},export:self.export.clone()}.validate()?;
         let out=&self.export.output;
         if self.export.repair_bframes || out.custom_name || !out.name.is_empty() || !out.auto_stem.is_empty() {
@@ -73,14 +79,14 @@ pub fn apply_player(p:&crate::mpv::Player,prefs:&Preferences) -> Result<(),Strin
     p.cmd(&["set","deinterlace",if prefs.deinterlace {"yes"} else {"no"}]).map_err(crate::preview_err)
 }
 #[tauri::command]
-pub(crate) fn load_preferences(state:State<'_,AppState>) -> Result<Preferences,String> {
+pub(crate) async fn load_preferences(app:tauri::AppHandle,state:State<'_,AppState>) -> Result<Preferences,String> {
     let prefs=read(&path())?;
-    *state.preferences.lock().map_err(|_|"设置锁失效")?=prefs.clone();Ok(prefs)
+    crate::agent::set_enabled(&app,prefs.agent_control_enabled)?;*state.preferences.lock().map_err(|_|"设置锁失效")?=prefs.clone();Ok(prefs)
 }
 #[tauri::command]
 pub(crate) fn default_preferences() -> Preferences { Preferences::default() }
 #[tauri::command]
-pub(crate) fn save_preferences(state:State<'_,AppState>,preferences:Preferences) -> Result<(),String> {
+pub(crate) async fn save_preferences(app:tauri::AppHandle,state:State<'_,AppState>,preferences:Preferences) -> Result<(),String> {
     preferences.validate()?;
     if preferences.export.output.custom_folder && !Path::new(&preferences.export.output.folder).is_dir() {
         return Err("默认输出文件夹不存在，请重新选择".into());
@@ -93,7 +99,7 @@ pub(crate) fn save_preferences(state:State<'_,AppState>,preferences:Preferences)
     if let Err(e)=write(&path(),&preferences) {
         if let Some(p)=player.as_ref() { let _=apply_player(p,&current); }return Err(e);
     }
-    *current=preferences;Ok(())
+    crate::agent::set_enabled(&app,preferences.agent_control_enabled)?;*current=preferences;Ok(())
 }
 #[tauri::command]
 pub(crate) fn existing_outputs(paths:Vec<String>) -> Result<Vec<String>,String> {
@@ -117,3 +123,5 @@ mod tests {
         p=Preferences::default();p.version=2;assert!(p.validate().is_err());
     }
 }
+
+fn legacy_copy_verification<'de,D:serde::Deserializer<'de>>(d:D)->Result<String,D::Error>{let s=<String as serde::Deserialize>::deserialize(d)?;Ok(if s=="decode"{"sha256".into()}else{s})}

@@ -15,6 +15,7 @@
   }
   async function report() { await call("qa_save_report", { report: { config, results, complete: false } }); }
   async function test(name, fn) {
+    if(config?.agent_only&&name.startsWith("ssd-"))return;
     const started = performance.now();
     try { results.push({ name, status: "PASS", detail: await fn(), ms: Math.round(performance.now() - started) }); }
     catch (e) { results.push({ name, status: "FAIL", error: String(e), ms: Math.round(performance.now() - started) }); }
@@ -35,7 +36,7 @@
   }
   async function exportUI(name, mode = "auto", speed = "1", format = "mp4") {
     $("btnStart").click();
-    await until(() => $("dlg").open && !planPending && exportPlan);
+    try { await until(() => $("dlg").open && !planPending && exportPlan); } catch(e) { throw new Error(`${name}: ${e}; ${JSON.stringify({dialog:$("dlg").open,disabled:$("btnStart").disabled,busy,mediaImporting,files:files.length,appMode,planPending,status:$("status").textContent,hint:$("modeHint").textContent})}`); }
     $("qFormat").value = format;
     $("qSpeed").value = speed;
     $("afterOpen").checked = false;
@@ -92,9 +93,9 @@
       await call("qa_save_report",{report:{config,results,complete:true}});return;
     }
     await test("cold-start-home", async () => {
-      check(appInfo.version===config.version && appInfo.build>0 && $("appVersion").textContent.includes(appInfo.version),"release metadata differs between UI and binary");
+      check(appInfo.version.split("-")[0]===config.version && appInfo.build>0 && $("appVersion").textContent.includes(appInfo.version),"release metadata differs between UI and binary");
       check(!$("home").classList.contains("hide"), "home not visible");
-      check(document.querySelectorAll(".home .mode").length===2 && !$("railSplit") && !$("modeSplit"), "separate split entry remains");
+      check(document.querySelectorAll(".home .mode").length===3 && $("modeTranscode") && $("railTranscode") && !$("railSplit") && !$("modeSplit"), "separate split entry remains");
       $("modeCut").click();
       check(appMode==="cut" && $("editCut").getAttribute("aria-pressed")==="true", "editing does not default to cut");
       check(!$("editMethod").classList.contains("hide") && $("splitbar").classList.contains("hide"), "wrong initial method controls");
@@ -392,7 +393,7 @@
       check($("encodingSummary").textContent.includes("音频按需兼容")&&!$("abitrate").disabled,"audio compatibility settings still promise all-stream lossless processing");
       const saved=projectSnapshot(),path=`${config.root}/audio-compatible.obcut`;
       await call("save_project",{path,project:saved});const restored=await call("read_project",{path});
-      check(restored.project.export.repair_policy==="audio"&&restored.project.version===5,"repair policy not persisted");
+      check(restored.project.export.repair_policy==="audio"&&restored.project.version===9,"repair policy not persisted");
       const result=await exportUI("timing-audio-compatible","auto");
       check($("jobMessage").textContent.includes("音频兼容编码")&&$("jobMessage").textContent.includes("视频压缩数据原样保留"),"audio-only encoding outcome missing");
       check($("jobMode").textContent.includes("音频兼容")&&$("jobAudio").textContent.includes("音频兼容编码"),"actual audio encoding is not reflected in result details");
@@ -568,7 +569,7 @@
       check(JSON.stringify(projectSnapshot())===JSON.stringify(original),"project fields did not roundtrip");
       check(!isProjectDirty(),"restored project immediately dirty");
       sel=1;render();check(!isProjectDirty(),"preview selection dirties project");
-      moveSelected(-1);check(isProjectDirty(),"reordering not marked dirty");
+      await until(()=>canReorderFiles());moveSelected(-1);check(isProjectDirty(),"reordering not marked dirty");
       await saveProjectCore(`${config.root}/另存排列.obcut`);
       const disk=await call("read_project",{path:`${config.root}/排列与完整设置.obcut`});
       check(disk.project.files[0].path.endsWith("素材 B.mp4"),"Save As changed original project");
@@ -938,6 +939,153 @@
       encodingScheme="balanced-hevc";await refreshPlan();
       const merged=await exportUI("balanced-merge","encode");
       return {single,merged};
+    });
+    await test("batch-unsupported-preflight-opt-in-and-project-roundtrip",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");
+      await addPaths([`${config.root}/Unsupported clock.mp4`,`${config.root}/素材 A.mp4`]);
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",threads:2,skip_target:false,skip_unsupported:false,folder:config.root};
+      await openBatchDialog();await startBatch();check(batchJobs[0].status==="error"&&batchJobs[1].status==="pending","default preflight no longer rejects unsupported input");check($("batchJobError").textContent.includes("未启动"),"preflight refusal missing");await closeBatch();
+      await openBatchDialog();$("batchSkipUnsupported").click();await until(()=>appPreferences.batch_skip_unsupported===true);
+      await startBatch();check(batchJobs[0].status==="skipped"&&batchJobs[0].stage==="preflight_unsupported"&&batchJobs[1].status==="done",JSON.stringify(batchJobs));
+      check($("batchJobStats").textContent.includes("完成 1")&&$("batchJobStats").textContent.includes("跳过 1"),"GUI skip counts wrong");
+      const state=await call("control_status");check(state.tasks.at(-1).jobs[0].status==="skipped","CLI journal differs from GUI");
+      await closeBatch();await saveProjectCore(`${config.root}/preflight-build23.obcut`);await openProjectCore(`${config.root}/preflight-build23.obcut`);check(batchSettings.skip_unsupported&&batchJobs[0].status==="skipped","project lost skip setting or outcome");
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");await addPaths([`${config.root}/Unsupported clock.mp4`]);
+      batchSettings={...batchDefaults(),skip_unsupported:true,folder:config.root};const count=(await call("control_status")).tasks.length;await openBatchDialog();await startBatch();check($("batchJobError").textContent.includes("全部素材"),"all unsupported not rejected");check((await call("control_status")).tasks.length===count,"all unsupported created empty task");await closeBatch();
+      await openBatchDialog();$("batchSkipUnsupported").click();await until(()=>appPreferences.batch_skip_unsupported===false);await closeBatch();
+      return {completed:1,skipped:1,allUnsupportedNoTask:true,defaultOff:true,projectRestored:true};
+    });
+    await test("batch-workspace-settings-queue-and-project-roundtrip",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");
+      await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/竖屏 无音轨.mp4`,`${config.root}/多轨道.mp4`]);
+      check(files.length===3,"batch import discarded files");
+      check($("railTranscode").classList.contains("on")&&!$("railCut").classList.contains("on"),"wrong workspace active");
+      sel=1;render();await loadPreview(files[1].path,files[1].duration);await refreshState();
+      check(totalDuration()===files[1].duration&&timelineParts.length===1,"batch preview uses concatenated timeline");
+      batchSettings={...batchDefaults(),folder:config.root,skip_target:false};
+      files[2].source={...sourceOptions(files[2]),audio_stream:3};
+      await openBatchDialog();check($("batchDialog").open,"batch settings missing");
+      batchTab("audio");check(!$("batchAudio").hidden&&$("batchAudioChoices").children.length===3,"per-file audio controls missing");
+      batchTab("output");check(!$("batchOutput").hidden,"output settings missing");batchTab("video");
+      await startBatch();check(!busy&&batchJobs.length===3&&batchJobs.every(j=>j.status==="done"),JSON.stringify(batchJobs));
+      check($("batchDialog").open&&$("batchProgress").classList.contains("hide")===false,"batch completion left original dialog");
+      check(batchJobs.every(j=>/_H265_\d{8}_\d{4}\.mp4$/.test(j.output)),"batch names wrong");
+      const outputs=batchJobs.map(j=>j.output),document=projectSnapshot();
+      await closeBatch();await saveProjectCore(`${config.root}/batch-v6.obcut`);
+      await applyProjectDocument(projectClone(defaultProject),[],"");
+      await openProjectCore(`${config.root}/batch-v6.obcut`);
+      check(appMode==="transcode"&&batchSettings.preset==="balanced-hevc"&&batchJobs.every(j=>j.status==="done"),"batch project status/settings not restored");
+      check(sourceOptions(files[2]).audio_stream===3,"batch source audio not restored");
+      await openBatchDialog();await startBatch();check(JSON.stringify(outputs)===JSON.stringify(batchJobs.map(j=>j.output)),"completed jobs rerun");await closeBatch();
+      document.batch.jobs[0].status="running";document.batch.jobs[0].progress=30;
+      await applyProjectDocument(document,files.slice(),"");check(batchJobs[0].status==="cancelled"&&batchJobs[1].status==="done","interrupted task not resumable or finished task lost");
+      const restoredStatuses=batchJobs.map(j=>j.status);
+      switchMode("cut");check(files.length===1&&projectSnapshot().batch.jobs.length===0,"stale batch references survived a workspace list change");
+      await saveProjectCore(`${config.root}/batch-to-cut-v6.obcut`);
+      return {outputs,version:document.version,statuses:restoredStatuses,crossWorkspaceSave:true};
+    });
+    await test("batch-invalid-settings-and-retry-only-failed",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`]);
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",skip_target:false,folder:config.root,width:640,height:360,fps:24,audio_mode:"aac",channels:2,sample_rate:44100};
+      await openBatchDialog();await startBatch();check(batchJobs.every(j=>j.status==="done"),JSON.stringify(batchJobs));const previous=batchJobs[0].output;
+      batchJobs[1].status="error";batchJobs[1].error="synthetic retry state";await startBatch(true);
+      check(batchJobs[0].output===previous&&batchJobs.every(j=>j.status==="done"),"retry changed completed task");await closeBatch();
+      batchSettings.width=641;invalidateBatch();await openBatchDialog();await startBatch();check(!busy&&$("batchError").textContent.includes("范围"),"invalid width started a job");await closeBatch();
+      return {completedUntouched:previous};
+    });
+    await test("batch-bframe-detect-default-choice-persistence-and-repair",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");
+      await addPaths([`${config.root}/B帧时间戳异常.mp4`,`${config.root}/素材 A.mp4`,`${config.root}/HEVC 检测范围外.mp4`]);
+      batchSettings={...batchDefaults(),folder:config.root};await openBatchDialog();
+      check($("batchTimingPanel").parentElement.id==="batchVideo"&&$("batchTimingPanel").previousElementSibling.tagName==="DETAILS","repair UI not after advanced video options");
+      check(batchTimingReports[0].status==="repairable"&&$("batchRepairBframes").checked&&!$("batchRepairBframes").disabled,"detected repair not checked by default");
+      check(batchTimingReports[2].status==="unsupported"&&!$("batchRepairBframes").disabled,"unsupported codec disabled other repairs");
+      $("batchRepairBframes").click();check(batchSettings.repair_bframes===false,"explicit opt-out not recorded");await closeBatch();
+      await saveProjectCore(`${config.root}/batch-repair-off-v7.obcut`);await openProjectCore(`${config.root}/batch-repair-off-v7.obcut`);await openBatchDialog();
+      check(!$("batchRepairBframes").checked&&batchSettings.repair_bframes===false,"project restore overrode opt-out");
+      $("batchRepairBframes").click();check(batchSettings.repair_bframes===true,"explicit repair not recorded");
+      await closeBatch();await saveProjectCore(`${config.root}/batch-repair-on-v7.obcut`);await openProjectCore(`${config.root}/batch-repair-on-v7.obcut`);await openBatchDialog();
+      check($("batchRepairBframes").checked,"saved repair selection not restored");await startBatch();
+      check(batchJobs[0].status==="done"&&batchJobs[0].repair_applied,"affected file not repaired before transcode");
+      check(batchJobs[1].status==="done"&&!batchJobs[1].repair_applied,"normal video unnecessarily repaired");
+      check(batchJobs[2].status==="skipped","unchanged HEVC not skipped");
+      check($("batchQueue").textContent.includes("已无损修复"),"result does not explain repair");
+      const output=batchJobs[0].output;await closeBatch();
+      const legacy=projectSnapshot();legacy.version=6;delete legacy.batch.settings.repair_bframes;
+      const key=JSON.parse(legacy.batch.key);delete key.settings.repair_bframes;legacy.batch.key=JSON.stringify(key);
+      for(const j of legacy.batch.jobs)for(const f of ["timing_status","timing_reason","repair_applied","stage"])delete j[f];
+      await call("save_project",{path:`${config.root}/batch-legacy-v6.obcut`,project:legacy});
+      await openProjectCore(`${config.root}/batch-legacy-v6.obcut`);
+      check(batchJobs.length===3&&batchJobs[0].status==="done"&&batchJobs[0].output===output,"v6 upgrade lost completed tasks");
+      check(batchSettings.repair_bframes===null,"v6 default not migrated to auto");
+      return {output,defaultChecked:true,optOutRestored:true,repairOnRestored:true,legacyV6QueuePreserved:true};
+    });
+    await test("batch-custom-output-location-project-and-directory-routing",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`]);
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",skip_target:false};await openBatchDialog();
+      check($("batchOutputLocation").value==="source"&&$("batchCustomFolderRow").classList.contains("hide"),"default source destination not explicit");
+      check(!$("batchOutputLocation").closest('[role="tabpanel"]'),"output location hidden in advanced tab");
+      batchSettings.folder=`${config.root}/custom batch outputs`;paintBatchSettings();invalidateBatch();
+      check($("batchOutputLocation").value==="custom"&&!$("batchCustomFolderRow").classList.contains("hide")&&$("batchFolder").value===batchSettings.folder,"custom location not reflected in common settings");
+      await startBatch();check(batchJobs.length===2&&batchJobs.every(j=>j.status==="done"&&j.output.startsWith(batchSettings.folder+"/")),JSON.stringify(batchJobs));
+      const folder=batchSettings.folder,outputs=batchJobs.map(j=>j.output);await closeBatch();await saveProjectCore(`${config.root}/batch-custom-folder.obcut`);
+      await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(`${config.root}/batch-custom-folder.obcut`);await openBatchDialog();
+      check(batchSettings.folder===folder&&$("batchOutputLocation").value==="custom"&&batchJobs.every(j=>j.status==="done"),"custom folder or completed queue lost on restore");
+      $("batchOutputLocation").value="source";$("batchOutputLocation").dispatchEvent(new Event("change"));
+      check(batchSettings.folder===""&&$("batchCustomFolderRow").classList.contains("hide"),"switching back to source kept custom folder");await closeBatch();
+      return {folder,outputs,projectRestored:true,sourceSwitch:true};
+    });
+    await test("batch-save-only-retry-and-project-recovery",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");await addPaths([`${config.root}/素材 A.mp4`]);
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",skip_target:false};
+      await prepareBatch();Object.assign(batchJobs[0],{status:"save_error",stage:"saving",progress:99,retained_output:`${config.root}/missing-completed-file.mp4`,error:"模拟保存失败"});
+      const output=batchJobs[0].output;await saveProjectCore(`${config.root}/batch-save-recovery.obcut`);
+      await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(`${config.root}/batch-save-recovery.obcut`);await openBatchDialog();
+      check(batchShowingProgress&&batchJobs[0].status==="save_error","save failure not restored as save-only action");
+      check(Number($("batchMeter").getAttribute("aria-valuenow"))===99,"restored save progress was lost");
+      check(!$("batchSaveRetry").classList.contains("hide")&&$("batchNewQueue").disabled,"save retry missing or new queue discards recovery");
+      check($("batchQueue").textContent.includes("无需")||$("batchQueue").textContent.includes("不会重新转码"),"retained media explanation missing");
+      $("batchSaveRetry").click();await until(()=>!busy);
+      check(batchJobs[0].status==="save_error"&&batchJobs[0].output===output,"missing retained media was re-encoded");
+      check(batchJobs[0].error.includes("保留的成片不会重新转码"),"save-only failure not actionable");await closeBatch();
+      return {projectV8:true,retryDoesNotEncodeMissingMedia:true,recoveryControls:true};
+    });
+    await test("completed-agent-task-workspace-edit-starts-new-gui-task",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");
+      await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`]);
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",threads:2,skip_target:false,repair_bframes:false,folder:config.root};
+      const inputs=batchInputs(),settings=projectClone(batchSettings);const jobs=await call("plan_batch",{inputs,settings,stamp:batchStamp()});
+      await call("start_batch",{inputs,settings,jobs,allJobs:jobs,taskId:null});
+      const before=(await call("control_status")).tasks;const old=before[before.length-1];
+      agentTaskId=old.id;batchJobs=[];batchKey=batchFingerprint();removeAt(0);
+      check(!agentTaskId,"edited workspace retains prior task identity");
+      $("btnStart").click();await until(()=>$("batchDialog").open&&!batchPlanning);
+      $("batchStart").click();await until(()=>!busy&&!batchStarting&&batchJobs.length===1&&batchJobs[0].status==="done",30000);
+      check(!$("batchJobError").textContent,"new GUI task inherited frozen prior task");
+      const after=(await call("control_status")).tasks;const latest=after[after.length-1];
+      check(latest.id!==old.id&&latest.inputs.length===1,"did not create a separate task for edited inputs");
+      check(after.find(t=>t.id===old.id).inputs.length===2,"modified prior frozen task");
+      $("batchCancel").click();return {oldTaskPreserved:true,newTask:latest.id,guiOutput:batchJobs[0].output};
+    });
+    await test("preview-detach-picture-race-does-not-block-main-thread",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");await addPaths([`${config.root}/素材 A.mp4`]);
+      for(let i=0;i<8;i++){await Promise.allSettled([call("preview_detach"),call("preview_picture",{picture:{rotation:0,flip_horizontal:false,flip_vertical:false}})]);previewReady=false;currentPath="";await previewAttach();await loadPreview(files[0].path,files[0].duration);}
+      return {detachPictureRaces:8};
+    });
+    await test("ssd-merge-cut-split-in-original-dialog",async()=>{
+      const details=[];
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("join");await addPaths([`${config.root}/素材 A.mp4`,`${config.root}/素材 B.mp4`]);
+      executionSettings={mode:"ssd",work_dir:`${config.root}/ssd-work`,verification:"sha256"};paintExecution("export");
+      for(const mode of ["copy","auto","encode"])details.push(await exportUI(`ssd-merge-${mode}.mp4`,mode));
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("cut");await addPaths([`${config.root}/素材 A.mp4`]);segments=[{start:0,end:2}];render();renderSegments();executionSettings={mode:"ssd",work_dir:`${config.root}/ssd-work`,verification:"sha256"};paintExecution("export");details.push(await exportUI("ssd-cut.mp4","encode"));
+      switchMode("split");$("splitBy").value="count";$("splitValue").value="2";details.push(await exportUI("ssd-split.mp4","encode"));
+      check(!transferRecovery,"completed SSD tasks retained a stale recovery pointer");return details;
+    });
+    await test("ssd-batch-audio-picture-bframes-and-project-roundtrip",async()=>{
+      await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("transcode");await addPaths([`${config.root}/B帧时间戳异常.mp4`,`${config.root}/多轨道.mp4`]);
+      files[1].source={audio_stream:3,picture:{rotation:0,flip_horizontal:true,flip_vertical:false}};
+      batchSettings={...batchDefaults(),preset:"custom",codec:"h264",hw:"cpu",skip_target:false,folder:`${config.root}/ssd-batch-output`,execution:{mode:"ssd",work_dir:`${config.root}/ssd-work`,verification:"sha256"}};
+      await openBatchDialog();await startBatch();check(batchJobs.every(j=>j.status==="done"),JSON.stringify(batchJobs));check(batchJobs[0].repair_applied,"SSD batch lost B-frame repair");check(batchJobs.every(j=>j.output.startsWith(batchSettings.folder)),"SSD output leaked into work directory");const outputs=batchJobs.map(j=>j.output);await closeBatch();await saveProjectCore(`${config.root}/ssd-project.obcut`);await applyProjectDocument(projectClone(defaultProject),[],"");await openProjectCore(`${config.root}/ssd-project.obcut`);check(batchSettings.execution.mode==="ssd"&&batchJobs.every(j=>j.status==="done"),"SSD execution/recovery lost in project");return {outputs,audioStream:sourceOptions(files[1]).audio_stream,execution:batchSettings.execution};
     });
     await applyProjectDocument(projectClone(defaultProject),[],"");await clearCurrentRecovery();
     goHome(); await syncPreviewVisible();

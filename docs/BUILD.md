@@ -57,3 +57,24 @@ python3 script/archive_sources.py
 `validate_macos.sh` 在真实 WKWebView 中运行界面与导出测试，并解码校验成片。
 设置 `OJC_DISTRIBUTION_QA=1` 后，在禁止读取 `/opt/homebrew` 和 `/usr/local` 的进程内验证随包库。
 公开验证摘要不含本机路径或私人媒体；原始测试报告应留在本机。
+
+## Local CLI / 本机控制接口
+
+The App must already be running. Enable 本机 Agent 控制 in Settings. The optional client is inside `OpenJoinCut.app/Contents/MacOS/openjoincut-cli`; no global command is installed. It controls independent/batch transcoding only.
+
+```json
+{"inputs":[{"path":"/absolute/path/input.mp4"}],"settings":{"preset":"balanced-hevc","codec":"hevc","hw":"auto","folder":"/absolute/path/apfs-output","skip_unsupported":false},"replace_workspace":false}
+```
+
+```sh
+CLI="/Applications/OpenJoinCut.app/Contents/MacOS/openjoincut-cli"
+"$CLI" check --file task.json
+"$CLI" submit --file task.json --request-id my-stable-request-001
+"$CLI" status --task TASK_ID
+"$CLI" stop --task TASK_ID
+"$CLI" continue --task TASK_ID
+"$CLI" retry --task TASK_ID --indices 0
+"$CLI" retry-save --task TASK_ID --indices 0
+```
+
+`check` does not write to media/output directories or test an encoder. Success means a metadata-only plan, not guaranteed runtime success. A successful submit/status response does not certify task success; inspect `state`, `result_code` and every `jobs[].status/error/warnings`. Explicit unsupported preflight skips use `skipped` with `stage: preflight_unsupported`; they are not completed media. `continue_on_error` governs runtime per-file failures, not preflight acceptance. `skip_unsupported` never skips operational errors. `source_damaged`, `output_invalid` and `review_required` outputs are withheld and cannot be promoted with save-only retry. All-unsupported plans return `PLAN_FAILED` without a task. Paths are explicit; no chooser is opened. Same request ID with identical parameters is idempotent. Use `--config-dir /absolute/isolated/config` only for a matching explicitly isolated App instance. No remote port or automatic App launch is provided.

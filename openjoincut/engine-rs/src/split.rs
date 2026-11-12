@@ -116,6 +116,7 @@ pub fn part_path(src: &str, index: usize, ext: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct SplitOptions {
+    pub work_dir:Option<PathBuf>,
     pub exact_fast: bool,
     pub target: Option<TargetOverride>,
     pub encode: EncodeOptions,
@@ -128,7 +129,7 @@ pub struct SplitOptions {
 impl Default for SplitOptions {
     fn default() -> Self {
         Self {
-            exact_fast:false,
+            work_dir:None,exact_fast:false,
             target: None,
             encode: EncodeOptions::default(),
             hw_family: None,
@@ -140,6 +141,7 @@ impl Default for SplitOptions {
 
 #[derive(Debug, Clone)]
 pub struct SplitResult {
+    pub diagnostics:Vec<crate::diagnostics::OperationReport>,
     pub exact_cuts:Vec<crate::exact_cut::Report>,
     pub outputs: Vec<String>,
     pub parts: Vec<Part>,
@@ -188,7 +190,7 @@ pub fn split_file_to(
     let mut outputs = Vec::with_capacity(parts.len());
     let n = parts.len();
 
-    let mut exact_cuts=vec![];
+    let mut exact_cuts=vec![];let mut diagnostics=vec![];
     for (i, part) in parts.iter().enumerate() {
         if opts.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
             return Err(MergeError::Cancelled);
@@ -196,6 +198,7 @@ pub fn split_file_to(
         let out = part_path(output_base.unwrap_or(src), part.index, ext);
         let items = vec![TimelineItem::new(src, part.start, part.end)];
         let top = TimelineOptions {
+            work_dir:opts.work_dir.clone(),
             exact_fast:opts.exact_fast,
             target: opts.target.clone(),
             encode: opts.encode.clone(),
@@ -217,6 +220,7 @@ pub fn split_file_to(
             };
             on_progress(overall.clamp(0.0, 1.0));
         })?;
+        diagnostics.push(result.diagnostics);
         if let Some(report)=result.exact_cut {exact_cuts.push(report);}
         outputs.push(out);
     }
@@ -224,6 +228,7 @@ pub fn split_file_to(
     debug_assert_eq!(outputs.len(), n);
     on_progress(1.0);
     Ok(SplitResult {
+        diagnostics,
         exact_cuts,
         outputs,
         parts,

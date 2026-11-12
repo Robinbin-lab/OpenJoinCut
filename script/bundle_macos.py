@@ -44,7 +44,8 @@ def bundle(app, prefix, overrides=None):
     app = app.resolve(); contents = app / "Contents"
     executable = contents / "MacOS/openjoincut-app"
     if not executable.is_file(): raise RuntimeError("Build the app first")
-    seeds = [executable, prefix / "bin/ffmpeg", prefix / "bin/ffprobe", prefix / "lib/libmpv.dylib"]
+    helpers = [p.resolve() for p in (contents / "MacOS").iterdir() if p.is_file() and p != executable]
+    seeds = [executable, *helpers, prefix / "bin/ffmpeg", prefix / "bin/ffprobe", prefix / "lib/libmpv.dylib"]
     graph = closure(seeds); frameworks = contents / "Frameworks"; binaries = contents / "Resources/bin"
     frameworks.mkdir(parents=True, exist_ok=True); binaries.mkdir(parents=True, exist_ok=True)
     dest = {}; names = {}; versions = []; formulas = {}
@@ -52,9 +53,10 @@ def bundle(app, prefix, overrides=None):
         name = source.name
         if name in names and names[name] != source: raise RuntimeError(f"Library filename collision: {name}")
         names[name] = source
-        target = executable if source == executable else (binaries if name in ("ffmpeg", "ffprobe") else frameworks) / name
+        is_app_binary = source == executable or source in helpers
+        target = source if is_app_binary else (binaries if name in ("ffmpeg", "ffprobe") else frameworks) / name
         actual = (overrides / name) if overrides and (overrides / name).is_file() else source
-        if source != executable: shutil.copy2(actual, target); target.chmod(0o755)
+        if not is_app_binary: shutil.copy2(actual, target); target.chmod(0o755)
         dest[source] = target
         architecture = run("lipo", "-archs", target).strip()
         if "arm64" not in architecture.split(): raise RuntimeError(f"Missing arm64: {name}")

@@ -90,6 +90,7 @@ new ResizeObserver(schedulePreviewResize).observe($("stage"));
   initializeProjects();
   await initializeRecovery();
   if(preferencesLoadError)setStatus(preferencesLoadError,"warn");
+  await loadTransferRecovery();
   window.__obReady = true;
   setInterval(() => { if (!seekBusy && !seekDragging) refreshState(); }, 400);
 })();

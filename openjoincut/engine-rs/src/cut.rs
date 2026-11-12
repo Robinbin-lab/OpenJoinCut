@@ -6,10 +6,10 @@
 //!
 //! 对应 Bandicut 的"高速模式 / 编码模式"（见 `analysis/bandicut/`）。
 
-use std::io::{BufRead, BufReader};
+
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::mpsc;
+
+
 
 use crate::command::{audio_encode_args, encoder_args, EncodeOptions};
 use crate::cancel::CancelToken;
@@ -64,6 +64,7 @@ pub struct CutOptions {
 
 #[derive(Debug, Clone)]
 pub struct CutResult {
+    pub diagnostics:crate::diagnostics::OperationReport,
     pub output: String,
     /// 实际使用的区间（已排序、已吸附）
     pub segments: Vec<Segment>,
@@ -280,79 +281,23 @@ pub fn build_concat(out: &str, list_file: &str) -> Vec<String> {
 
 /* ------------------------------ 执行 ------------------------------ */
 
-fn run(ffmpeg: &str, args: &[String], stage: &str, total: f64, cancel: Option<&CancelToken>, mut on_progress: impl FnMut(f64)) -> Result<(), MergeError> {
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(MergeError::Cancelled);
-    }
-    let mut child = crate::proc::command(ffmpeg)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| MergeError::Spawn(e.to_string()))?;
-
-    let (tx, rx) = mpsc::channel::<f64>();
-    let out_h = child.stdout.take().map(|o| {
-        std::thread::spawn(move || {
-            for line in BufReader::new(o).lines().map_while(Result::ok) {
-                if let Some(v) = line.trim().strip_prefix("out_time_us=") {
-                    if let Ok(us) = v.parse::<u64>() {
-                        if tx.send(us as f64 / 1e6).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })
-    });
-    let err_h = child.stderr.take().map(|e| {
-        std::thread::spawn(move || {
-            let mut b = String::new();
-            for line in BufReader::new(e).lines().map_while(Result::ok) {
-                b.push_str(&line);
-                b.push('\n');
-            }
-            b
-        })
-    });
-
-    let mut cancelled = false;
-    let status = loop {
-        while let Ok(t) = rx.try_recv() {
-            if total > 0.0 {
-                on_progress((t / total).clamp(0.0, 1.0));
-            }
-        }
-        if !cancelled && cancel.is_some_and(|c| c.is_cancelled()) {
-            cancelled = true;
-            let _ = child.kill();
-        }
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
-            Err(e) => return Err(MergeError::Spawn(e.to_string())),
-        }
-    };
-    if let Some(h) = out_h {
-        let _ = h.join();
-    }
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    if cancelled {
-        return Err(MergeError::Cancelled);
-    }
-    if !status.success() {
-        return Err(MergeError::Ffmpeg {
-            stage: stage.to_string(),
-            code: status.code(),
-            stderr,
-        });
-    }
-    Ok(())
-}
-
+pub(crate) fn run(ffmpeg:&str,args:&[String],stage:&str,total:f64,cancel:Option<&CancelToken>,progress:impl FnMut(f64))->Result<(),MergeError>{crate::run_ffmpeg(ffmpeg,args,stage,total,cancel,progress)}
 
 /// 执行剪辑。
-pub fn cut_segments(
+pub fn cut_segments(ffmpeg:&str,info:&MediaInfo,segments:Vec<Segment>,output:&str,opts:&CutOptions,on_progress:impl FnMut(f64))->Result<CutResult,MergeError>{
+ crate::output::protect_inputs(output,[info.file.as_str()])?;
+    if !std::path::Path::new(output).parent().unwrap_or(std::path::Path::new(".")).is_dir(){return Err(MergeError::Io("输出目录不存在，请先选择已有目录".into()));}let scope=crate::diagnostics::Scope::new(vec![info.file.clone()]);let mut stage=crate::output::StagedOutput::new(output)?;
+ let result=cut_segments_impl(ffmpeg,info,segments,&stage.path(),opts,on_progress);
+ let mut r=match result{Ok(r)=>r,Err(e)=>{if let Err(c)=stage.cleanup(){return Err(MergeError::Io(format!("{e}；{c}")));}return Err(e)}};
+ let mut expected=crate::output_check::Expected::source(info,output,r.segments.iter().map(Segment::duration).sum());
+ if !opts.mode_copy{expected.codec=if info.video.codec=="hevc"{"hevc"}else{"h264"}.into();let p=info.picture_override.as_ref().unwrap_or(&opts.encode.picture);let (w,h)=info.video.display_dimensions();(expected.width,expected.height)=p.dimensions(w,h);if info.audio.is_some(){expected.audio=Some(("aac".into(),2,48000));}}
+ stage.accept_written_file(std::path::Path::new(&stage.path()).file_name().unwrap().to_str().unwrap())?;stage.retain()?;
+ let (check,_,_)=crate::output_check::inspect(&crate::probe::ffprobe_from_ffmpeg(ffmpeg),&stage.path(),&expected)?;crate::output_check::require(&check,&stage.path())?;
+ r.diagnostics=scope.report();r.diagnostics.warnings.extend(check.warnings.clone());r.diagnostics.basic_check=Some(check);
+ if r.diagnostics.needs_review(){return Err(MergeError::Io(format!("截取时观察到重要异常（归因见诊断），成片保留：{}；{}",stage.path(),serde_json::to_string(&r.diagnostics).unwrap_or_default())));}
+ stage.commit()?;stage.release();if let Some(n)=stage.cleanup_after_save(){r.diagnostics.warnings.push(crate::diagnostics::Warning{code:"TEMP_CLEANUP_PENDING".into(),message:n.message});}r.output=output.into();Ok(r)
+}
+fn cut_segments_impl(
     ffmpeg: &str,
     info: &MediaInfo,
     segments: Vec<Segment>,
@@ -375,6 +320,7 @@ pub fn cut_segments(
         run(ffmpeg, &args, "cut(encode)", total, opts.cancel.as_ref(), &mut on_progress)?;
         on_progress(1.0);
         return Ok(CutResult {
+            diagnostics:Default::default(),
             output: output.to_string(),
             segments: segs,
             snapped: vec![],
@@ -403,11 +349,11 @@ pub fn cut_segments(
         effective.push(Segment::new(start, s.end));
     }
 
-    let work = crate::workdir::create(None, "ob_cut")?;
+    let work = crate::workdir::OwnedWork::create(None, "ob_cut")?;
     let mut parts = Vec::with_capacity(effective.len());
     let result = (|| -> Result<(), MergeError> {
         for (i, seg) in effective.iter().enumerate() {
-            let seg_path = work.join(format!("seg_{i:04}.ts"));
+            let seg_path = work.join(format!("seg_{i:04}.ts"))?;
             let seg_str = seg_path.to_string_lossy().into_owned();
             let mut args = build_copy_segment(&info.file, *seg, &seg_str);
             let audio_map=args.iter().position(|s|s=="0:a:0?").unwrap();
@@ -422,7 +368,7 @@ pub fn cut_segments(
             )?;
             parts.push(seg_str);
         }
-        let list = work.join("concat.txt");
+        let list = work.join("concat.txt")?;
         let body = parts
             .iter()
             .map(|p| format!("file '{}'", p.replace('\\', "/").replace('\'', "'\\''")))
@@ -433,11 +379,12 @@ pub fn cut_segments(
         run(ffmpeg, &args, "cut(concat)", total, opts.cancel.as_ref(), &mut on_progress)
     })();
 
-    let _ = std::fs::remove_dir_all(&work);
+    work.cleanup_notice();
     result?;
     on_progress(1.0);
 
     Ok(CutResult {
+        diagnostics:Default::default(),
         output: output.to_string(),
         segments: effective,
         snapped,
@@ -536,6 +483,8 @@ mod tests {
     fn media(with_audio: bool) -> MediaInfo {
         use crate::probe::{AudioInfo, VideoInfo};
         MediaInfo {
+            timing:Default::default(),
+            container_video_frames: None,
             audio_tracks:vec![], audio_index:None, picture_override:None,
             file: "in.mp4".into(),
             duration: 10.0,

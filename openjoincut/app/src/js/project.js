@@ -6,10 +6,14 @@ const projectFilters = [{name:"OpenJoinCut 工程",extensions:["obcut"]}];
 const videoFilters = [{name:"视频",extensions:["mp4","mov","mkv","avi","webm","flv","ts","m4v","wmv"]}];
 const projectClone = v => JSON.parse(JSON.stringify(v));
 function projectSnapshot() {
+  // A list changed in another workspace must not keep stale queue indices.
+  if(batchKey && batchKey!==batchFingerprint()){agentTaskId="";batchJobs=[];batchKey="";}
   return {
-    format:"OpenJoinCut Project", version:5, mode:appMode, picture:projectClone(picture),
+    execution:projectClone(executionSettings),transfer_recovery:transferRecovery,
+    format:"OpenJoinCut Project", version:9, mode:appMode, picture:projectClone(picture),
     files:files.map(f => ({path:f.path,relative_path:null,source:sourceOptions(f)})), selected:sel >= 0 && sel < files.length ? sel : null,
     segments:segments.map(s => ({start:s.start,end:s.end})), mark_in:markIn, mark_out:markOut,
+    batch:{settings:projectClone(batchSettings),jobs:projectClone(batchJobs),key:batchKey},
     split:{by:$("splitBy").value,value:Number($("splitValue").value)},
     export:{encoding_profile:encodingScheme,baseline_index:baselinePath?files.findIndex(f=>f.path===baselinePath):null,exact_fast:$("exactFast").checked,mode:$("mode").value,format:outExt(),codec:$("qCodec").value,hw:$("hw").value,
       width:numOrNull($("tw").value),height:numOrNull($("th").value),fps:numOrNull($("tfps").value),
@@ -145,8 +149,10 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
   segments=projectClone(document.segments); markIn=document.mark_in; markOut=document.mark_out;
   segSel=segments.length ? 0 : -1;
   $("splitBy").value=document.split.by; $("splitValue").value=document.split.value; $("splitValue").step="1"; $("splitUnit").textContent=splitUnitBy();
+  executionSettings={...executionDefaults(),...(document.execution||{})};transferRecovery=document.transfer_recovery||"";paintExecution("export");
   picture=projectClone(document.picture||{rotation:0,flip_horizontal:false,flip_vertical:false});
   restoreExportSettings(document.export);
+  restoreBatchDocument(document.batch,relocated,fromHistory);
   render(); renderSegments();
   if (files.length) await loadPreview(files[Math.max(0,sel)].path,files[Math.max(0,sel)].duration);
   const warnings=[];
@@ -192,7 +198,7 @@ async function openProjectCore(path,provided=null,recovered=false) {
       }
     }
   }
-  if (document.mode!=="join" && probed.length) {
+  if (!["join","transcode"].includes(document.mode) && probed.length) {
     const duration=probed[0].duration;
     if (document.segments.some(s=>s.end>duration+0.001) || [document.mark_in,document.mark_out].some(t=>t!==null && t>duration+0.001)) {
       throw new Error("素材时长小于工程中的截取区间，当前工程未被替换。请确认素材是否选错或已被修改。");

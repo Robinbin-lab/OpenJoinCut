@@ -35,6 +35,7 @@
       <div class="modes">
         <button type="button" class="mode" id="modeCut"><div class="ic">✂</div><div class="lb">剪切</div><small>截取片段 · 分割文件</small></button>
         <button type="button" class="mode" id="modeJoin"><div class="ic">⇥⇤</div><div class="lb">拼接</div><small>多个视频合并为一个</small></button>
+        <button type="button" class="mode" id="modeTranscode"><div class="ic"></div><div class="lb">转码</div><small>单个或批量转码 · 分别输出</small></button>
       </div>
       <div class="tip">选择您想要使用的编辑模式。</div>
       <div id="homeRecent" class="home-recent" aria-label="最近工程"></div>
@@ -45,6 +46,7 @@
     <button type="button" class="ico" id="railHome" aria-label="首页" title="首页">🏠</button>
     <button type="button" class="ico" id="railCut" title="剪切（截取 / 分割）">✂</button>
     <button type="button" class="ico" id="railJoin" title="拼接">⇥⇤</button>
+    <button type="button" class="ico" id="railTranscode" title="转码（单个 / 批量）" aria-label="转码"></button>
     <button type="button" class="ico" id="btnSettings" title="设置 (F5)">⚙</button>
     <div class="spacer"></div>
 
@@ -173,7 +175,7 @@
 <div class="bottombar">
   <button class="sq" id="btnOpen" title="打开文件 (F2, Ctrl+O)">打开视频</button>
   <button class="sq" id="btnAddMore" title="添加更多视频">添加视频</button>
-  <span class="hint" id="status" role="status" aria-live="polite">选择模式后添加视频</span>
+  <button type="button" class="btn-mini hide" id="transferResume">恢复中转任务</button><span class="hint" id="status" role="status" aria-live="polite">选择模式后添加视频</span>
   <button class="btn-start" id="btnStart" disabled title="开始 (Ctrl+Enter)">开始</button>
   <button class="btn-cancel" id="btnCancel" hidden>取消</button>
 </div>
@@ -186,7 +188,7 @@
       <span class="spacer"></span>
       <button type="button" class="x" id="dlgClose">✕</button>
     </div>
-    <div class="dlg-body" id="exportSettings">
+    <div class="dlg-body" id="exportSettings"><div class="execution-options" aria-label="执行方式"><div class="frow"><label for="exportExecution">执行方式</label><select id="exportExecution"><option value="direct">直接处理（现有方式）</option><option value="ssd">SSD 中转</option></select></div><div id="exportSSDOptions" class="hide"><div class="frow"><label for="exportWorkDir">SSD 工作目录 A</label><input id="exportWorkDir" readonly placeholder="选择临时工作位置"><button type="button" class="btn-mini" id="exportWorkBrowse">选择…</button></div><div class="frow"><label for="exportVerify">回传校验</label><select id="exportVerify"><option value="quick">快速：字节数与媒体信息</option><option value="sha256">SHA-256：内容一致性</option></select></div><p class="pref-note">A 仅作临时中转；最终输出目录 B 沿用下方输出设置。原片保留。摘要校验会额外读取成片。</p></div></div>
 
       <div class="frow" style="padding-top:12px">
         <label>模式</label>
@@ -356,7 +358,7 @@
     </div>
     <div class="dlg-foot hide" id="jobFoot">
       <button type="button" class="btn-mini hide" id="jobBack">返回设置</button>
-      <button type="button" class="btn-start" id="jobClose">取消</button>
+      <button type="button" class="btn-mini hide" id="transferSaveRetry">仅重试回传保存</button><button type="button" class="btn-start" id="jobClose">取消</button>
     </div>
     <div class="dlg-foot" id="settingsFoot">
       <span id="processingSummary" role="status">等待分析</span><button type="button" class="text-button hide" id="showProcessing">查看详情</button>
@@ -381,10 +383,10 @@
       <button type="button" role="tab" id="prefTabOutput" data-pref-tab="output" aria-controls="prefOutput" aria-selected="false" tabindex="-1">默认输出</button>
       <button type="button" role="tab" id="prefTabFast" data-pref-tab="fast" aria-controls="prefFast" aria-selected="false" tabindex="-1">高速模式</button>
     </div>
-    <div class="preferences-content">
+    <div class="preferences-content"><p class="pref-note">本机 Agent 控制为可选入口；SSD 中转暂停验收，当前 Mac 版本仅支持 APFS 输出</p>
       <section id="prefGeneral" role="tabpanel" aria-labelledby="prefTabGeneral" data-pref-panel="general">
         <fieldset><legend>操作提醒</legend>
-          <label class="pref-check"><input type="checkbox" id="prefOverwrite">覆盖同名输出文件前提醒</label>
+          <div class="pref-group"><h3>可选 SSD 中转</h3><div class="frow"><label>默认工作目录 A</label><input id="prefSSDWorkDir" readonly placeholder="未设置"><button type="button" class="btn-mini" id="prefSSDBrowse">选择…</button></div><select id="prefSSDVerify"><option value="quick">快速校验</option><option value="sha256">SHA-256 一致性</option><option value="decode">摘要 + 完整解码</option></select><p class="pref-note">仅保存默认目录和校验强度，不会自动启用中转。每次任务可选择直接处理或中转。</p></div><label><input type="checkbox" id="prefAgent"> 启用本机 Agent 控制（可选，仅当前用户）</label><label class="pref-check"><input type="checkbox" id="prefOverwrite">覆盖同名输出文件前提醒</label>
           <p class="pref-note">工程有未保存的更改时，新建、打开其他工程或退出会提示保存。</p>
         </fieldset>
         <fieldset><legend>任务完成后的默认行为</legend>
@@ -482,6 +484,60 @@
   <div class="information-body" id="recentBody"></div><div class="dlg-foot"><button class="btn-mini" id="recentClose">关闭</button></div>
 </dialog>
 
+
+<dialog id="batchDialog" class="batch-dialog" aria-labelledby="batchTitle">
+  <div class="dlg-head"><span class="b">OpenJoinCut</span><span id="batchTitle">批量转码设置</span><span class="spacer"></span><button type="button" class="x" id="batchClose" aria-label="关闭">×</button></div>
+  <div class="batch-body" id="batchSettings">
+    <p id="batchSubtitle">每个文件分别输出 · 原文件保留</p>
+    <div class="frow"><label for="batchPreset">转码预设</label><select id="batchPreset" class="grow"><option value="balanced-hevc">均衡 · H.265 硬件</option><option value="h264">H.264 · 兼容优先</option><option value="custom">自定义</option></select><button type="button" class="btn-mini" id="batchSavePreset">保存预设</button><button type="button" class="btn-mini" id="batchLoadPreset">我的预设</button></div>
+    <p class="pref-note">设置应用于全部文件；默认保留各自尺寸、帧率和完整时长。</p>
+    <div class="execution-options" aria-label="执行方式"><div class="frow"><label for="batchExecution">执行方式</label><select id="batchExecution"><option value="direct">直接处理（现有方式）</option><option value="ssd">SSD 中转</option></select></div><div id="batchSSDOptions" class="hide"><div class="frow"><label for="batchWorkDir">SSD 工作目录 A</label><input id="batchWorkDir" readonly placeholder="选择临时工作位置"><button type="button" class="btn-mini" id="batchWorkBrowse">选择…</button></div><div class="frow"><label for="batchVerify">回传校验</label><select id="batchVerify"><option value="quick">快速：字节数与媒体信息</option><option value="sha256">SHA-256：内容一致性</option></select></div><p class="pref-note">A 仅作临时中转；最终输出目录 B 沿用下方输出设置。原片保留。摘要校验会额外读取成片。</p></div></div><div class="batch-location" aria-label="批量转码输出位置">
+      <div class="frow"><label for="batchOutputLocation">输出位置</label><select id="batchOutputLocation" class="grow"><option value="source">各文件各自的原目录</option><option value="custom">自定义输出文件夹</option></select></div>
+      <div class="frow hide" id="batchCustomFolderRow"><label for="batchFolder">输出文件夹</label><input id="batchFolder" class="grow" readonly placeholder="请选择输出文件夹"><button type="button" class="btn-mini" id="batchBrowse">选择文件夹…</button></div>
+      <p class="pref-note" id="batchLocationHint">每个成片保存到对应原视频所在的文件夹，原文件保留。</p>
+    </div>
+    <div class="batch-tabs" role="tablist" aria-label="转码设置"><button type="button" role="tab" id="batchTabVideo" data-batch-tab="video" aria-controls="batchVideo" aria-selected="true">视频</button><button type="button" role="tab" id="batchTabAudio" data-batch-tab="audio" aria-controls="batchAudio" aria-selected="false" tabindex="-1">音频</button><button type="button" role="tab" id="batchTabOutput" data-batch-tab="output" aria-controls="batchOutput" aria-selected="false" tabindex="-1">输出与任务</button></div>
+    <section id="batchVideo" role="tabpanel" aria-labelledby="batchTabVideo">
+      <div class="batch-fields">
+        <label>视频编码<select id="batchCodec"><option value="hevc">H.265 / HEVC</option><option value="h264">H.264 / AVC</option></select></label>
+        <label>编码器<select id="batchHw"><option value="auto">硬件编码（实际检测）</option><option value="cpu">CPU 编码</option></select></label>
+        <label>码率控制<select id="batchRate"><option value="quality">恒定质量</option><option value="bitrate">目标平均码率</option></select></label>
+        <label id="batchQualityLabel">质量参数（0–51）<input id="batchQuality" type="number" min="0" max="51" placeholder="自动（均衡）"></label>
+        <label id="batchBitrateLabel" class="hide">视频码率（Kbps）<input id="batchBitrate" type="number" min="100" max="1000000" placeholder="例如 6000"></label>
+      </div>
+      <p class="pref-note" id="batchQualityHint">均衡预设使用经过验证的 Apple H.265 硬件参数。当前支持 8 位 SDR。</p>
+      <h3>画面规格</h3><div class="batch-fields">
+        <label>分辨率<select id="batchSize"><option value="">保留各自原始尺寸</option><option value="3840x2160">3840×2160（4K）</option><option value="2560x1440">2560×1440</option><option value="1920x1080">1920×1080</option><option value="1280x720">1280×720</option><option value="854x480">854×480</option><option value="custom">自定义尺寸</option></select></label>
+        <label>帧率<select id="batchFps"><option value="">保留各自原始帧率</option><option value="24">24 fps</option><option value="25">25 fps</option><option value="30">30 fps</option><option value="50">50 fps</option><option value="60">60 fps</option><option value="120">120 fps</option></select></label>
+        <label id="batchWidthLabel" class="hide">宽度（偶数）<input id="batchWidth" type="number" min="2" max="16384" step="2"></label><label id="batchHeightLabel" class="hide">高度（偶数）<input id="batchHeight" type="number" min="2" max="16384" step="2"></label>
+        <label>缩放方式<select id="batchFit"><option value="fit">保持比例，必要时补边</option><option value="fill">保持比例，裁切填满</option><option value="stretch">拉伸到指定尺寸</option></select></label>
+        <label>播放速度<select id="batchSpeed"><option value="0.5">0.5×</option><option value="1">1.0×（原速）</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option><option value="4">4.0×</option></select></label>
+      </div><p class="pref-note">处理范围：完整视频。画面旋转与翻转沿用各素材的“画面调整”。</p>
+      <details><summary>高级视频选项</summary><div class="batch-fields"><label>CPU 线程数<input id="batchThreads" type="number" min="1" max="64" placeholder="自动"></label><label>关键帧间隔（帧）<input id="batchGop" type="number" min="1" max="10000" placeholder="编码器默认"></label></div><p class="pref-note">输出为 8 位 yuv420p SDR；HDR / 高位深素材会明确提示并跳过失败项，不静默降低位深。</p></details>
+      <section id="batchTimingPanel" class="batch-timing" aria-labelledby="batchTimingTitle">
+        <div class="timing-heading"><b id="batchTimingTitle">B 帧与时间戳检测</b><span id="batchTimingStatus" role="status" aria-live="polite">等待检测</span><button type="button" class="btn-mini" id="batchTimingRecheck">重新检测</button></div>
+        <label class="chk"><input type="checkbox" id="batchRepairBframes" disabled>修复已检测到的 B 帧时间戳异常</label>
+        <p class="pref-note" id="batchTimingHint">仅修复已覆盖的 H.264 异常，原片保持不变。</p>
+        <details id="batchTimingDetails"><summary>检测详情与支持范围</summary><ul id="batchTimingFiles"></ul><p class="pref-note">抽检开头最多 128 个视频包；未发现已知异常不等于全片健康。修复时完整校验时间轴，复用已有的无损兼容流程；无法可靠恢复画面顺序或原音轨时间关系时，该文件报错，按队列规则处理后续文件。</p></details>
+      </section>
+    </section>
+    <section id="batchAudio" role="tabpanel" aria-labelledby="batchTabAudio" hidden>
+      <div class="batch-fields"><label>音频处理<select id="batchAudioMode"><option value="auto">自动：兼容时原样保留</option><option value="copy">仅原样保留（不兼容则报错）</option><option value="aac">AAC 重新编码</option><option value="none">不输出音频</option></select></label><label>音频码率（Kbps）<input id="batchAudioBitrate" type="number" min="16" max="1536"></label><label>采样率<select id="batchSampleRate"><option value="">跟随各自源音轨</option><option value="44100">44.1 KHz</option><option value="48000">48 KHz</option><option value="96000">96 KHz</option></select></label><label>声道<select id="batchChannels"><option value="">跟随各自源音轨</option><option value="1">单声道</option><option value="2">立体声</option><option value="6">5.1 声道</option></select></label></div>
+      <p class="pref-note">每个视频输出一条所选音轨；无音轨素材保持无音频。变速或调整音频规格时，“自动”会编码为 AAC。</p><div id="batchAudioChoices"></div>
+    </section>
+    <section id="batchOutput" role="tabpanel" aria-labelledby="batchTabOutput" hidden>
+      <div class="batch-fields"><label>文件格式<select id="batchFormat"><option value="mp4">MP4</option><option value="mov">MOV</option><option value="mkv">MKV</option></select></label><label>同名文件<select id="batchCollision"><option value="rename">自动编号，不覆盖</option><option value="skip">跳过已有同名文件</option></select></label></div>
+
+      <label class="chk"><input type="checkbox" id="batchSkipTarget">已符合目标编码与格式且无需修改的文件，跳过</label><label class="chk"><input type="checkbox" id="batchSkipUnsupported">跳过预检明确不支持的文件，继续处理其他文件（记住选择）</label><p class="pref-note">默认关闭；不跳过素材不可读取、输出权限、空间或文件系统安全问题。全部不支持时不启动任务。</p><label class="chk"><input type="checkbox" id="batchContinue">运行中单个文件失败，继续处理其余任务</label>
+      <p class="pref-note">依次处理，不合并。原文件始终保留。更改视频规格或明确指定音频编码时不会因编码相同而跳过。</p>
+      <p class="pref-note">自动检查输出规格并保留处理警告；发现明确异常时保留成片供复核。基础检查不等于全片完整性或画质认证。</p><h3>输出文件预览</h3><div id="batchNames"></div>
+    </section>
+    <div class="batch-summary" id="batchSummary"></div><p id="batchError" class="batch-error" role="alert"></p>
+  </div>
+  <div class="batch-body hide" id="batchProgress"><h2 id="batchJobTitle">正在转码</h2><p id="batchJobCurrent"></p><div class="job-meter" id="batchMeter" role="progressbar" aria-label="队列总进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><p id="batchJobStats" role="status" aria-live="polite"></p><div id="batchQueue"></div><p id="batchJobError" role="alert"></p></div>
+  <div class="dlg-foot"><span class="pref-note" id="batchFooterHint">依次转码 · 原文件保留</span><span class="spacer"></span><button type="button" class="btn-mini hide" id="batchNewQueue">新建队列</button><button type="button" class="btn-mini hide" id="batchSaveRetry" title="保存所有已编码完成的待保存成片，不会重新转码">仅重试保存</button><button type="button" class="btn-mini hide" id="batchRetry">重试失败项</button><button type="button" class="btn-mini" id="batchCancel">取消</button><button type="button" class="btn-start" id="batchStart">开始转码</button></div>
+</dialog>
+
 <script defer src="js/state.js"></script>
 <script defer src="js/icons.js"></script>
 <script defer src="js/output-name.js"></script>
@@ -502,6 +558,9 @@
 <script defer src="js/range-timeline.js"></script>
 <script defer src="js/history.js"></script>
 <script defer src="js/recovery.js"></script>
+<script defer src="js/batch.js"></script>
+<script defer src="js/execution.js"></script>
+<script defer src="js/agent.js"></script>
 <script defer src="js/bootstrap.js"></script>
 
 </body>

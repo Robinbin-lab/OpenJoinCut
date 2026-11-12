@@ -781,6 +781,10 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
             parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
         }
         while ((ret = av_read_frame(i->f, packet)) >= 0) {
+            if ((packet->stream_index == i->v || packet->stream_index == i->a) && (packet->flags & AV_PKT_FLAG_CORRUPT)) {
+                phase = "input packet flagged corrupt (original/intermediate attribution belongs to caller)";
+                failure_kind = "input_corrupt"; ret = AVERROR_INVALIDDATA; break;
+            }
             int64_t progress = offset;
             if (packet->stream_index == i->v) {
                 if (i->repair) {
