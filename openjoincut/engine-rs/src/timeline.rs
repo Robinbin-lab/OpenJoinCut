@@ -489,7 +489,8 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(&list, body).map_err(|e| MergeError::Io(e.to_string()))?;
-        let args = build_concat(output, &list.to_string_lossy());
+        let mut args = build_concat(output, &list.to_string_lossy());
+        let final_path=args.pop().unwrap();crate::container::push_movie_clock(&mut args,output,base.audio.as_ref().map(|a|a.sample_rate));args.push(final_path);
         run(ffmpeg, &args, "concat", total, opts.cancel.as_ref(), &mut on_progress)
     })();
 

@@ -21,7 +21,7 @@ pub(crate) fn create(base: Option<&Path>, prefix: &str) -> Result<PathBuf, crate
 }
 
 // Owned scratch directories are flat, explicitly reserved, and never removed in Drop.
-// Unexpected entries, replaced inodes and links cause retention before any deletion.
+// Unknown/replaced entries are retained; independent owned files can be reclaimed.
 #[derive(Debug)]
 pub(crate) struct OwnedWork {
     path: PathBuf,
@@ -68,11 +68,20 @@ impl OwnedWork {
         crate::fs_policy::ensure_mutation_allowed(&self.path).map_err(fail)?;
         if id(&self.path)?!=self.directory{return Err(fail("任务目录身份已变化".into()));}
         let files=self.files.borrow();
+        let mut pending=Vec::new();
         for entry in std::fs::read_dir(&self.path).map_err(|e|fail(e.to_string()))?{
             let entry=entry.map_err(|e|fail(e.to_string()))?;
-            if !entry.file_type().map_err(|e|fail(e.to_string()))?.is_file()||files.get(&entry.path())!=Some(&id(&entry.path())?){return Err(fail("出现未登记、被替换的文件或子目录，未执行删除".into()));}
+            if !files.contains_key(&entry.path()){pending.push(format!("未登记条目 {}",entry.file_name().to_string_lossy()));}
         }
-        for (p,identity) in files.iter(){if p.exists(){if id(p)?!=*identity{return Err(fail("文件身份变化，未删除".into()));}std::fs::remove_file(p).map_err(|e|fail(e.to_string()))?;}}
+        for (p,expected) in files.iter(){
+            if id(&self.path)?!=self.directory{return Err(fail("任务目录身份已变化".into()));}
+            match std::fs::symlink_metadata(p){
+                Ok(m)=>{if !m.is_file()||id(p).map_or(true,|actual|actual!=*expected){pending.push(format!("文件身份或类型变化 {}",p.display()));continue;}
+                    if let Err(e)=std::fs::remove_file(p){pending.push(format!("无法删除 {}：{e}",p.display()));}},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>pending.push(e.to_string()),
+            }
+        }
+        if !pending.is_empty(){return Err(fail(format!("已回收可确认的登记文件；保留{}",pending.join("；"))));}
         std::fs::remove_dir(&self.path).map_err(|e|fail(e.to_string()))
     }
     pub fn cleanup_notice(&self){if let Err(e)=self.cleanup(){crate::diagnostics::notice("TEMP_CLEANUP_PENDING",e.to_string());}}
@@ -84,8 +93,8 @@ pub(crate) fn with_owned<T>(base:Option<&Path>,prefix:&str,body:impl FnOnce(&Own
 #[cfg(test)] mod safety_tests {
  use super::*;
  #[test] fn owned_only_and_no_drop_io(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();std::fs::write(&p,b"ok").unwrap();let path=w.path.clone();drop(w);assert!(p.exists());std::fs::remove_file(p).unwrap();std::fs::remove_dir(path).unwrap();}
- #[test] fn unknown_entry_preserves_everything(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();let user=w.path.join("user");std::fs::write(&user,b"keep").unwrap();assert!(w.cleanup().is_err());assert!(p.exists());std::fs::remove_file(user).unwrap();w.cleanup().unwrap();}
- #[test] fn nested_directory_is_never_walked(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();let user=w.path.join("other-job");std::fs::create_dir(&user).unwrap();assert!(w.cleanup().is_err());assert!(p.exists());std::fs::remove_dir(user).unwrap();w.cleanup().unwrap();}
+ #[test] fn unknown_entry_is_preserved_while_owned_files_are_reclaimed(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();let user=w.path.join("user");std::fs::write(&user,b"keep").unwrap();assert!(w.cleanup().is_err());assert!(!p.exists());std::fs::remove_file(user).unwrap();w.cleanup().unwrap();}
+ #[test] fn nested_directory_is_never_walked(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();let user=w.path.join("other-job");std::fs::create_dir(&user).unwrap();assert!(w.cleanup().is_err());assert!(!p.exists());std::fs::remove_dir(user).unwrap();w.cleanup().unwrap();}
  #[test] fn replaced_file_preserved(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();let old=w.path.with_extension("hold");std::fs::rename(&p,&old).unwrap();std::fs::write(&p,b"not ours").unwrap();assert!(w.cleanup().is_err());std::fs::remove_file(&p).unwrap();std::fs::rename(old,p).unwrap();w.cleanup().unwrap();}
  #[cfg(unix)] #[test] fn symlink_preserved(){let w=OwnedWork::create(None,"owned-test").unwrap();let p=w.join("ours").unwrap();std::fs::remove_file(&p).unwrap();std::os::unix::fs::symlink("/",&p).unwrap();assert!(w.cleanup().is_err());std::fs::remove_file(p).unwrap();w.cleanup().unwrap();}
 }

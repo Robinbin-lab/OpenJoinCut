@@ -1,6 +1,6 @@
 [package]
 name = "openjoincut-app"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "OpenJoinCut — 开源视频剪切/合并工具"
 license = "MIT"

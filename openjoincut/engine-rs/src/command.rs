@@ -347,6 +347,7 @@ fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges
     if has_audio { args.extend(audio_encode_args(opts)); }
     args.extend(["-fps_mode".into(), if copy_audio{"passthrough"}else{"cfr"}.into()]);
     crate::container::push_muxer(&mut args, out);
+    crate::container::push_movie_clock(&mut args,out,if copy_audio{plan.inputs[0].audio.as_ref().map(|a|a.sample_rate)}else if has_audio{Some(AUDIO_RATE)}else{None});
     args.push(out.into());
     args
 }

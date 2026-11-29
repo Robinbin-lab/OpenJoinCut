@@ -34,3 +34,110 @@ fn queue_preserves_independent_specs_audio_selection_handles_failure_collision_a
  assert!(!std::fs::read_dir(&d.0).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".openjoincut-export")));
  assert!(events.iter().any(|e|e.job.index==1 && e.job.status=="running"));
 }
+
+#[cfg(unix)]
+#[test]
+fn batch_parallelism_caps_running_encoders_and_preserves_queue_order() {
+    use std::{collections::HashSet, os::unix::fs::PermissionsExt};
+    let base = std::env::var_os("OPENJOINCUT_TEST_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let d = Fixture(base.join(format!("batch-parallel-{}", std::process::id())));
+    std::fs::create_dir(&d.0).unwrap();
+    let sample = d.0.join("sample.mp4");
+    let sample = sample.to_str().unwrap();
+    source(sample, "160x90", "30", true);
+    let original = std::fs::read(sample).unwrap();
+    let inputs = vec![input(sample, Some(1)); 5];
+    let ffmpeg = Command::new("which").arg("ffmpeg").output().unwrap();
+    let ffprobe = Command::new("which").arg("ffprobe").output().unwrap();
+    let ffmpeg = std::str::from_utf8(&ffmpeg.stdout).unwrap().trim();
+    let ffprobe = std::str::from_utf8(&ffprobe.stdout).unwrap().trim();
+    let wrapper = d.0.join("ffmpeg");
+    let gate = d.0.join("gate");
+    let script = format!(r#"#!/bin/sh
+for arg do
+    if [ "$arg" = "-progress" ]; then
+        countdown=250
+        until [ -f {gate:?} ]; do
+            [ "$countdown" -gt 0 ] || exit 72
+            countdown=$((countdown-1))
+            sleep 0.02
+        done
+        break
+    fi
+done
+exec {ffmpeg:?} "$@"
+"#);
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(ffprobe, d.0.join("ffprobe")).unwrap();
+
+    let legacy: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.parallel_jobs, 1);
+    assert!(serde_json::to_value(legacy).unwrap().get("parallel_jobs").is_none());
+    for limit in [0, 5] {
+        assert!(Settings { parallel_jobs: limit, ..opts() }.validate().is_err());
+    }
+
+    for limit in 1..=4 {
+        if gate.exists() { std::fs::remove_file(&gate).unwrap(); }
+        let settings = Settings { parallel_jobs: limit, ..opts() };
+        let jobs = batch::plan(ffprobe, &inputs, &settings, &format!("20261130_120{limit}")).unwrap();
+        let mut encoding = HashSet::new();
+        let mut previous = 0.;
+        let completed = batch::run(wrapper.to_str().unwrap(), &inputs, &settings, &Hardware::cpu(), jobs,
+            &CancelToken::new(), |event| {
+                let j = event.job;
+                assert!(event.overall >= previous);
+                previous = event.overall;
+                if j.status == "running" && j.stage == "encoding" {
+                    encoding.insert(j.index);
+                    assert!(encoding.len() <= limit);
+                    if encoding.len() == limit && !gate.exists() { std::fs::write(&gate, b"go").unwrap(); }
+                } else { encoding.remove(&j.index); }
+            }).unwrap();
+        assert!(gate.exists());
+        assert_eq!(previous, 100.);
+        for (i,j) in completed.iter().enumerate() {
+            assert_eq!(j.index,i);
+            assert_eq!(j.status, "done", "{}", j.error);
+            verify(&j.output);
+        }
+        assert_eq!(completed.iter().map(|j| &j.output).collect::<HashSet<_>>().len(), inputs.len());
+    }
+
+    std::fs::remove_file(&gate).unwrap();
+    let settings = Settings { parallel_jobs: 3, ..opts() };
+    let jobs = batch::plan(ffprobe, &inputs, &settings, "20261130_1205").unwrap();
+    let token = CancelToken::new();
+    let mut encoding = HashSet::new();
+    let stopped = batch::run(wrapper.to_str().unwrap(), &inputs, &settings, &Hardware::cpu(), jobs, &token, |e| {
+        if e.job.status == "running" && e.job.stage == "encoding" {
+            encoding.insert(e.job.index);
+            if encoding.len() == 3 { token.cancel(); }
+        }
+    }).unwrap();
+    assert_eq!(stopped.iter().filter(|j| j.status == "cancelled").count(), 3);
+    assert_eq!(stopped.iter().filter(|j| j.status == "pending").count(), 2);
+    assert!(stopped.iter().all(|j| !PathBuf::from(&j.output).exists()));
+    let mut resumed = stopped;
+    for j in &mut resumed { j.status="pending".into(); }
+    let result = batch::run(ffmpeg, &inputs, &settings, &Hardware::cpu(), resumed, &CancelToken::new(), |_| {}).unwrap();
+    assert!(result.iter().all(|j|j.status=="done"), "{result:?}");
+    let missing = d.0.join("missing-at-runtime.mp4");
+    std::fs::copy(sample, &missing).unwrap();
+    let mut mixed = inputs.clone();
+    mixed[0] = input(missing.to_str().unwrap(), Some(1));
+    let stop_on_error = Settings { parallel_jobs: 2, continue_on_error: false, ..opts() };
+    let keep_going = Settings { continue_on_error: true, ..stop_on_error.clone() };
+    let stopped_plan = batch::plan(ffprobe, &mixed, &stop_on_error, "20261130_1206").unwrap();
+    let continuing_plan = batch::plan(ffprobe, &mixed, &keep_going, "20261130_1207").unwrap();
+    std::fs::remove_file(missing).unwrap();
+    let failed = batch::run(ffmpeg, &mixed, &stop_on_error, &Hardware::cpu(), stopped_plan, &CancelToken::new(), |_| {}).unwrap();
+    assert_eq!(failed[0].status, "error");
+    assert!(failed[2..].iter().all(|j|j.status=="pending"), "{failed:?}");
+    let continued = batch::run(ffmpeg, &mixed, &keep_going, &Hardware::cpu(), continuing_plan, &CancelToken::new(), |_| {}).unwrap();
+    assert_eq!(continued[0].status, "error");
+    assert!(continued[1..].iter().all(|j|j.status=="done"), "{continued:?}");
+    assert_eq!(std::fs::read(sample).unwrap(), original);
+    assert!(!std::fs::read_dir(&d.0).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".openjoincut-export")));
+}

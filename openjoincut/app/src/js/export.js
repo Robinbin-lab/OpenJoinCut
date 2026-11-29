@@ -1,12 +1,13 @@
+let pendingOutputSave=null, pendingAudioRetry=null;
 /* ================= 规划 ================= */
 let exportPlan = null, planGeneration = 0, planPending = false;
 let jobPhase = "settings", jobPercent = 0, jobTimer = null, jobCancelling = false;
 let jobStageKey="";
-const jobStages={preflight:"正在检查素材与输出设置…",timeline_check:"正在完整检查音视频时间轴…",audio_check:"正在核验音轨完整解码…",
-  lossless_compatibility:"正在无损兼容处理，保留音轨原始时间轴…",video_order:"正在恢复视频显示顺序…",
-  audio_encode:"正在兼容编码音频，视频保持原样…",video_encode:"正在按输出设置编码…",segment:"正在处理各段素材…",
-  joining:"正在合并文件与整理 MP4 索引…",finalize:"正在完成文件写入与提交…"};
-const strategyLabel = s => ({"smart-cut":"精确高速（验证后执行）", "copy-concat":"高速模式", "hybrid":"混合处理", "encode-concat":"编码模式"}[s] || "分析中");
+const jobStages={preflight:"正在准备…",timeline_check:"正在检查时间轴…",audio_check:"正在检查原音轨…",chapter_repair:"正在修复章节信息…",
+  lossless_compatibility:"正在修复时间轴…",video_order:"正在修复画面顺序…",
+  audio_encode:"正在转码音频…",video_encode:"正在转码视频…",segment:"正在处理片段…",
+  joining:"正在合并…",finalize:"正在保存视频…"};
+const strategyLabel = s => ({"smart-cut":"精确高速截取", "copy-concat":"高速模式", "hybrid":"混合处理", "encode-concat":"编码模式"}[s] || "分析中");
 const videoDescription = (plan, encoder = plan.encoder) => `${encoder} · ${plan.width}×${plan.height} · ${plan.fps.toFixed(3)}fps · ${plan.pix_fmt}`;
 function paintMode() {
   const m = $("mode").value;
@@ -97,7 +98,7 @@ async function refreshPlan() {
       $("modeHint").textContent = `无法分析视频：${e}`;
       $("schemeError").textContent=String(e);$("schemeError").classList.remove("hide");
       $("processingSummary").textContent="请调整设置后再开始";
-      setStatus(`规划失败: ${e}`, "err");
+      setStatus(`无法开始导出：${e}`, "err");
     }
     return null;
   } finally {
@@ -140,20 +141,25 @@ $("btnStart").onclick = async () => {
 };
 
 let exportStarting=false;
-$("dlgOk").onclick=async()=>{
-  if(exportStarting)return;exportStarting=true;
-  try{await startExport();}catch(error){setStatus(`无法开始导出：${error}`,"err");}
+async function runExportRequest(retry=null){
+  if(exportStarting)return;
+  exportStarting=true;
+  try{await startExport(retry);}catch(error){setStatus(`无法开始导出：${error}`,"err");}
   finally{exportStarting=false;}
+}
+$("dlgOk").onclick=()=>runExportRequest();
+$("jobAudioRetry").onclick=()=>{
+  if(!busy && jobPhase==="error" && pendingAudioRetry)return runExportRequest(pendingAudioRetry);
 };
-async function startExport() {
+async function startExport(retry=null) {
   if (busy || planPending || !files.length) return;
-  // Revalidate immediately before execution; stale capability results cannot start a job.
-  const plan = await refreshPlan();
+  // Compatibility retry is bound to the failed job. The backend re-probes the inputs.
+  const plan = retry ? {...retry.plan, strategy:"copy-concat", audio_compatibility:true} : await refreshPlan();
   if (!plan || busy || planPending || !$("dlg").open || (appMode === "cut" && !segments.length)) return;
-  let out = outputPath.trim();
+  const out = retry?.request.output ?? outputPath.trim();
   if (!out) { setStatus("请先在设置里指定输出文件", "warn"); return; }
   const configuration=projectFingerprint();
-  if(!await confirmExportWarnings(out))return;
+  if(!retry && !await confirmExportWarnings(out))return;
   if(configuration!==projectFingerprint() || !$("dlg").open || busy)return;
   fastFallbackReason="";
 
@@ -161,9 +167,11 @@ async function startExport() {
   jobStart = performance.now();
   jobTotalDur = (appMode === "cut" ? segments.reduce((n, s) => n + s.end - s.start, 0) : files.reduce((n, f) => n + f.duration, 0)) / currentSpeed();
   beginJobDialog(plan, out);
+  if(retry)$("jobAudio").textContent="AAC · 必要时兼容转码";
   render();
   setStatus("开始处理…");
 
+  let mergeRequest=null;
   try {
     let res;
     if (appMode === "split") {
@@ -195,7 +203,7 @@ async function startExport() {
       }});
     } else {
       jobTotalDur = files.reduce((a, f) => a + (f.duration||0), 0) / currentSpeed();
-      res = await invoke("start_merge", { req: {execution:projectClone(executionSettings),
+      mergeRequest = retry ? {...retry.request, retry_audio_compatibility:true} : projectClone({execution:projectClone(executionSettings),
         repair_bframes: $("repairBframes").checked,
         repair_policy: $("repairPolicy").value,
         paths: files.map(f => f.path), sources:files.map(sourceOptions), output: out, mode: $("mode").value,
@@ -204,7 +212,8 @@ async function startExport() {
         gpu_decode: $("gpuDecode").checked, tone_map: $("toneMap").checked,
         hw: activeHardware(),encoding_profile:activeEncodingProfile(), threads: numOrNull($("threads").value),
         speed: currentSpeed(), picture, target: targetReq(),
-      }});
+      });
+      res = await invoke("start_merge", { req: mergeRequest });
     }
 
     if (res.cancelled) {
@@ -245,7 +254,8 @@ async function startExport() {
       }
     }
   } catch (e) {
-    setStatus(`失败: ${e}`, "err");
+    if(!retry && mergeRequest && parseMergeAudioCompatibility(e))pendingAudioRetry={request:mergeRequest,plan};
+    setStatus(userFacingError(e,"导出失败，请查看错误详情。"), "err");
     finishJobDialog("error", `导出失败：${e}`);decorateTransferResult();
     if ($("afterBeep").checked) beep(false);
   } finally { busy = false; render(); }
@@ -265,13 +275,14 @@ async function cancelExport() {
   $("jobClose").disabled = true;
   $("jobClose").textContent = "取消中…";
   $("jobStage").textContent = "正在停止处理…";
-  try { await invoke("cancel_merge"); setStatus("已请求取消…", "warn"); }
+  try { await invoke("cancel_merge"); setStatus("正在停止…", "warn"); }
   catch (e) {
     jobCancelling = false; $("jobClose").disabled = false; $("jobClose").textContent = "取消";
     $("jobMessage").textContent = `取消失败：${e}`;
   }
 }
 function beginJobDialog(plan, out) {
+  pendingOutputSave=null;pendingAudioRetry=null;$("jobSaveRetry").classList.add("hide");$("jobAudioRetry").classList.add("hide");
   activeTransferProgress=null;transferForCurrent=false;
   jobPhase = "running"; jobPercent = 0; jobCancelling = false;jobStageKey="";
   $("dialogTitle").textContent = "处理进度";
@@ -294,7 +305,7 @@ function beginJobDialog(plan, out) {
   $("jobFolder").textContent = folder === sourceFolder ? "源文件夹" : folder;
   $("jobFolder").title = folder;
   $("jobMeter").className = "job-meter";
-  $("jobMessage").textContent = ""; $("jobFiles").replaceChildren();
+  $("jobMessage").textContent = ""; $("jobFiles").replaceChildren(); $("jobTechnical").classList.add("hide"); $("jobTechnical").open=false;
   $("jobBack").classList.add("hide");
   $("jobClose").disabled = false; $("jobClose").textContent = "取消";
   $("dlgClose").title = "取消当前任务"; $("dlgClose").setAttribute("aria-label", "取消当前任务");
@@ -313,33 +324,35 @@ function updateJobProgress(value) {
   $("jobMeter").firstElementChild.style.width = `${jobPercent}%`;
   $("jobMeter").setAttribute("aria-valuenow", jobPercent);
   $("jobPercent").textContent = `${jobPercent}%`;
-  if (!jobCancelling) $("jobStage").textContent = jobStages[jobStageKey] || (Number(value) >= 100 ? "正在完成文件写入…" : jobPercent ? "正在处理视频…" : "正在准备…");
+  if (!jobCancelling) $("jobStage").textContent = jobStages[jobStageKey] || (Number(value) >= 100 ? "正在保存视频…" : jobPercent ? "正在处理视频…" : "正在准备…");
   $("jobElapsed").textContent = fmtDur(elapsed);
   $("jobRemaining").textContent = remaining === null || ["preflight","timeline_check","audio_check","joining","finalize"].includes(jobStageKey) ? "计算中…" : fmtDur(remaining);
   $("jobRate").textContent = speed ? `${speed.toFixed(2)}×` : "—";
 }
 function finishJobDialog(phase, message, res = null) {
   clearInterval(jobTimer); jobTimer = null; jobPhase = phase;
+  if(phase==="done")pendingOutputSave=null;else pendingOutputSave=parseOutputPending(message)||pendingOutputSave;
+  $("jobSaveRetry").classList.toggle("hide",!["error","cancelled"].includes(phase)||!pendingOutputSave||appMode==="split");
+  $("jobAudioRetry").classList.toggle("hide",phase!=="error"||!pendingAudioRetry||!!pendingOutputSave);
+  if(res?.output){$("jobOutput").textContent=res.output.split(/[\\/]/).pop();$("jobOutput").title=res.output;}
   $("exportProgress").dataset.phase = phase;
   setIcon($("jobIcon"), {done:"success",error:"error",cancelled:"cancelled"}[phase]);
   $("dialogTitle").textContent = "处理结果";
-  $("jobTitle").textContent = {done:"处理完成",cancelled:"已取消",error:"处理失败"}[phase];
+  $("jobTitle").textContent = {done:"已完成",cancelled:"已停止",error:"处理失败"}[phase];
   $("jobStage").textContent = phase === "done" ? `已生成 ${res.outputs?.length || 1} 个文件 · ${fmtSize(res.output_bytes)}` : phase === "cancelled" ? "任务已停止" : "请检查原因后重试";
   const d = res?.diagnostics;
   const warnings=[...(d?.operation?.warnings||[]),...(d?.parts||[]).flatMap(p=>p.warnings||[])];
-  if(phase==="done"&&warnings.length){$("jobTitle").textContent="处理完成，存在提示";message+="\n"+[...new Set(warnings.map(w=>w.message))].join("\n");}
-  if(phase==="done"&&d?.output_cleanup){$("jobTitle").textContent="成片已完成，临时文件待清理";message+=`\n${d.output_cleanup.message}\n暂存目录：${d.output_cleanup.directory}`;}
+  const originalMessage=message;
+  message=phase==="done"?[...new Set(warnings.map(warningText))].join("\n")
+    :phase==="error"?userFacingError(message,"导出失败，原因见错误详情。")
+    :pendingOutputSave?"保存已停止，成片已保留，可重试保存。":"已停止。重新导出将从头处理当前文件。";
+  if(phase==="done"&&d?.output_cleanup)message+="\n成片已保存，临时文件清理失败。";
   if(phase==="done"&&(d?.audio_encoded||d?.audio_encoded_files)&&!d.video_encoded){
-    $("jobMode").textContent="视频高速 / 音频兼容";
-    $("jobAudio").textContent=`AAC · 2Ch · 48 KHz · 音频兼容编码 · ${Number($("abitrate").value)||192} Kbps`;
+    $("jobMode").textContent="视频拷贝 / 音频转码";
+    $("jobAudio").textContent=`AAC · 2Ch · 48 KHz · ${Number($("abitrate").value)||192} Kbps`;
   }
-  if (phase === "done" && d?.route === "direct-remux") {
-    message += `\n直接拼接 · 未重新编码 · 保留 ${d.chapters} 个章节`;
-  }
-  if (phase === "done" && d?.repaired_timestamp_files) message += `\n已修复 ${d.repaired_timestamp_files} 段素材的 B 帧时间戳` + (d.requires_encoding ? d.audio_encoded&&!d.video_encoded ? " · 仅音频兼容编码" : " · 已按输出设置重新编码" : " · 修复无需重新编码");
-  if(phase==="done"&&d?.audio_timeline_preserved)message+="\n音轨原始时间关系已保留"+(d.extended_audio_packets?` · 保留 ${d.extended_audio_packets} 个延长音频包`:"");
-  if(phase==="done"&&(d?.audio_encoded||d?.audio_encoded_files))message+="\n已使用音频兼容编码"+(d.video_encoded?" · 视频已按设置编码":" · 视频压缩数据原样保留");
-  if (phase === "done" && d?.detected_timestamp_files > (d?.repaired_timestamp_files || 0)) message += "\n未勾选修复：已保留原始时间戳关系，播放器卡顿可能仍然存在。";
+  $("jobTechnical").classList.remove("hide");$("jobTechnical").open=false;
+  $("jobTechnicalRaw").textContent=JSON.stringify({message:originalMessage,failure:parseInputFailure(originalMessage)||parseOutputPending(originalMessage)||parseMergeAudioCompatibility(originalMessage),diagnostics:d},null,2);
   $("jobMessage").textContent = message;
   $("jobMessage").style.color = phase === "error" ? "#f0a7a7" : "";
   const seconds = res?.elapsed_ms ? res.elapsed_ms / 1000 : (performance.now() - jobStart) / 1000;
@@ -376,3 +389,10 @@ listen("merge-progress", (e) => {
 listen("merge-stage",e=>{if(busy&&jobPhase==="running"&&appMode==="join"){jobStageKey=e.payload;updateJobProgress(jobPercent);}});
 function wantsExactFast(){return appMode!=="join" && $("mode").value==="auto" && $("exactFast").checked;}
 $("exactFast").onchange=()=>{refreshPlan();updateProjectState();};
+
+$("jobSaveRetry").onclick=async()=>{
+ if(busy||!pendingOutputSave)return;const pending=pendingOutputSave;busy=true;jobCancelling=false;$("jobSaveRetry").disabled=true;$("jobStage").textContent="正在检查并保存…";
+ try{const res=await invoke("retry_output_save",{path:pending.path});setStatus("已完成","ok");finishJobDialog("done","已完成",res);}
+ catch(e){setStatus(userFacingError(e),"err");finishJobDialog(parseOutputPending(e)?.cancelled?"cancelled":"error",String(e));}
+ finally{busy=false;$("jobSaveRetry").disabled=false;render();}
+};

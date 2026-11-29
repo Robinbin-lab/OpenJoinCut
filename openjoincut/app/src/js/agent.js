@@ -1,22 +1,95 @@
 /* Optional control reflects backend-owned jobs without activating the window. */
-let agentTaskId="",agentAdopting=false,agentLatest=null,agentDisplayedTaskId="";
-async function reflectAgentTask(task){
-  agentTaskId=task.id;
-  if(task.origin!=="cli")return;
-  agentLatest=task;if(agentAdopting)return;agentAdopting=true;
-  try{while(agentLatest){const t=agentLatest;agentLatest=null;
-    if(agentDisplayedTaskId!==t.id || appMode!=="transcode" || files.length!==t.inputs.length || files.some((f,i)=>f.path!==t.inputs[i].path)){
-      const probed=await Promise.all(t.inputs.map(async(i,index)=>{try{return (await invoke("probe_files",{paths:[i.path]}))[0];}catch{return files.find(f=>f.path===i.path)||{path:i.path,name:i.path.split(/[\\/]/).pop(),_agentUnavailable:true,duration:t.jobs.find(j=>j.index===index)?.duration||0,video:{codec:"不可用",width:0,height:0,fps:0},audio:null,audio_tracks:[]};}}));
-      agentDisplayedTaskId=t.id;files=probed.map((f,i)=>({...f,source:t.inputs[i].source}));sel=files.length?0:-1;currentPath="";switchMode("transcode",{reflectTask:true});$("home").classList.add("hide");segments=[];markIn=markOut=null;files.forEach(loadThumb);
+let agentTaskId="",agentAdopting=false,agentLatest=null,agentWorkspaceTaskId="";
+
+function canShowAgentTask(task) {
+  const dialog=document.querySelector("dialog[open]");
+  if(hasPendingProjectOperation() || batchSaving || batchStarting) return false;
+  if(dialog && (dialog!==$("batchDialog") || !batchShowingProgress)) return false;
+  if(agentWorkspaceTaskId===task.id && appMode==="transcode") {
+    return !isProjectDirty() && (!busy || agentTaskId===task.id);
+  }
+  return !busy && mayAdoptAgentWorkspace(task);
+}
+
+async function reflectAgentTask(task) {
+  if(task.origin!=="cli") {
+    agentTaskId=task.id;
+    return;
+  }
+  if(!canShowAgentTask(task)) return;
+  agentLatest=task;
+  if(agentAdopting) return;
+  agentAdopting=true;
+  try {
+    while(agentLatest) {
+      let t=agentLatest;
+      agentLatest=null;
+      if(!canShowAgentTask(t)) continue;
+      const adopting=agentWorkspaceTaskId!==t.id || appMode!=="transcode";
+      if(adopting) {
+        const before=workspaceSnapshot();
+        const probed=await Promise.all(t.inputs.map(async(input,index)=>{
+          try { return (await invoke("probe_files",{paths:[input.path]}))[0]; }
+          catch {
+            return files.find(f=>f.path===input.path) || {
+              path:input.path,name:input.path.split(/[\\/]/).pop(),_agentUnavailable:true,
+              duration:t.jobs.find(j=>j.index===index)?.duration||0,
+              video:{codec:"不可用",width:0,height:0,fps:0},audio:null,audio_tracks:[]
+            };
+          }
+        }));
+        // Probes are asynchronous. An edit made in the meantime stays in the window.
+        if((agentLatest && agentLatest.id!==t.id) || before!==workspaceSnapshot() || !canShowAgentTask(t)) continue;
+        if(agentLatest?.id===t.id) {
+          t=agentLatest;
+          agentLatest=null;
+        }
+        files=probed.map((f,i)=>({...f,source:t.inputs[i].source}));
+        sel=files.length?0:-1;
+        currentPath="";
+        baselinePath="";
+        segments=[];
+        segSel=-1;
+        markIn=markOut=null;
+        planGeneration++;
+        switchMode("transcode",{reflectTask:true});
+        batchSettings={...batchDefaults(),...t.settings};
+        agentWorkspaceTaskId=t.id;
+        files.forEach(loadThumb);
+      }
+      agentTaskId=t.id;
+      batchJobs=projectClone(t.jobs);
+      batchKey=batchFingerprint();
+      batchOverall=t.overall;
+      batchStartedAt=performance.now()-(t.elapsed_ms||0);
+      busy=t.state==="running";
+      if(busy && !batchTimer) batchTimer=setInterval(paintBatchQueue,500);
+      if(!busy){clearInterval(batchTimer);batchTimer=0;}
+      render();
+      if(adopting) {
+        paintBatchSettings();
+        projectPath="";
+        projectNeedsSave=false;
+        projectBaseline=projectEditFingerprint();
+        resetHistory();
+      }
+      updateProjectState();
+      if(!$("batchDialog").open) $("batchDialog").showModal();
+      showBatchProgress();
+      setBatchProgressError(t.error||"");
+      if(adopting && files.length) await loadPreview(files[0].path,files[0].duration);
+      paintBatchQueue();
+      await syncPreviewVisible();
+      scheduleRecovery();
     }
-    files=files.map((f,i)=>({...f,source:t.inputs[i].source}));
-    batchSettings={...batchDefaults(),...t.settings};batchJobs=projectClone(t.jobs);batchKey=batchFingerprint();batchOverall=t.overall;batchStartedAt=performance.now()-(t.elapsed_ms||0);busy=t.state==="running";batchStarting=false;
-    if(busy&&!batchTimer)batchTimer=setInterval(paintBatchQueue,500);if(!busy){clearInterval(batchTimer);batchTimer=0;}
-    render();paintBatchSettings();if(!$("batchDialog").open)$("batchDialog").showModal();showBatchProgress();$("batchJobError").textContent=t.error||"";if(files.length&&!currentPath)await loadPreview(files[0].path,files[0].duration);paintBatchQueue();await syncPreviewVisible();updateProjectState();scheduleRecovery();
-  }}catch(error){setStatus(`接口任务显示失败：${error}`,"err");}finally{agentAdopting=false;}
+  } catch(error) {
+    setStatus(`接口任务显示失败：${error}`,"err");
+  } finally {
+    agentAdopting=false;
+  }
 }
 listen("control-task",({payload})=>reflectAgentTask(payload));
-listen("control-error",({payload})=>{setStatus(`Agent：${payload.message}`,"err");if($("batchDialog").open)$(batchShowingProgress?"batchJobError":"batchError").textContent=payload.message;});
+listen("control-error",({payload})=>{setStatus(`Agent：${payload.message}`,"err");if($("batchDialog").open)batchShowingProgress?setBatchProgressError(payload.message):$("batchError").textContent=payload.message;});
 
 // A save-only retry may complete while its original source is temporarily absent.
 async function refreshAgentSources(){

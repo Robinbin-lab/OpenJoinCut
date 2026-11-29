@@ -2,7 +2,7 @@
 use crate::{probe::{self,MediaInfo},diagnostics::{LogSummary,Warning},MergeError};
 #[derive(Debug,Clone,Default,serde::Serialize,serde::Deserialize,PartialEq)]
 pub struct Check {pub status:String,pub issues:Vec<String>,pub warnings:Vec<Warning>,pub bytes:u64,pub elapsed_ms:u64}
-#[derive(Debug,Clone)]
+#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)]
 pub struct Expected {
  pub container:String,pub codec:String,pub width:u32,pub height:u32,
  pub fps:Option<f64>,pub audio:Option<(String,u32,u32)>,
@@ -29,7 +29,7 @@ pub fn evaluate(out:&MediaInfo,log:&LogSummary,e:&Expected,bytes:u64)->Check{
   else if wanted.is_some(){c.warnings.push(Warning{code:"STREAM_DURATION_UNAVAILABLE".into(),message:format!("{name}轨道未提供独立时长；已检查总体时长，未据此声称全片完整。")});}
  }
  match (&out.audio,&e.audio){(None,Some(_))=>c.issues.push("需要保留的音轨缺失".into()),(Some(_),None)=>c.issues.push("输出出现了未要求的音轨".into()),(Some(a),Some((codec,ch,sr)))=>{if a.codec!=*codec||a.channels!=*ch||a.sample_rate!=*sr{c.issues.push("音频编码、声道或采样率不符合处理策略".into());}},_=>{}}
- if log.error_lines>0{c.issues.push("成片探测报告错误（归因未知），详见诊断摘要".into());}
+ if log.chapter_reference_error_lines>0{c.issues.push("成片章节引用无效".into());}if log.error_lines>log.chapter_reference_error_lines{c.issues.push("成片探测报告错误（归因未知），详见诊断摘要".into());}
  if e.input_bytes>0&&bytes>e.input_bytes.saturating_add(e.input_bytes/20){c.warnings.push(Warning{code:"OUTPUT_LARGER_THAN_INPUT".into(),message:"成片体积大于原素材；质量编码不保证压缩率，未据此判定文件损坏。".into()});}
  if !c.issues.is_empty(){c.status="failed".into();}c
 }

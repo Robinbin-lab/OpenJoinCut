@@ -19,5 +19,6 @@ fn main() {
         println!("cargo:rustc-link-lib={lib}");
     }
     println!("cargo:rerun-if-changed=native/direct_concat.c");
+    println!("cargo:rerun-if-changed=native/timing_plan.h");
     println!("cargo:rerun-if-env-changed=FFMPEG_PREFIX");
 }

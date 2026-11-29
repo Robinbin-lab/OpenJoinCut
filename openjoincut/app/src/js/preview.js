@@ -19,8 +19,8 @@ function stageRect() { const r = $("stage").getBoundingClientRect(); return { x:
 async function previewAttach() {
   const { x, y, w, h } = stageRect();
   if (w < 8 || h < 8) return;
-  try { await invoke("preview_attach", { x, y, w, h }); previewReady = true; }
-  catch (e) { previewReady = false; setStatus(`预览不可用: ${e}`, "warn"); }
+  try { await invoke("preview_attach", { x, y, w, h }); previewReady = true; clearPreviewIssue(); }
+  catch (e) { previewReady = false; showPreviewIssue(e); }
   // 创建/重定位后窗口默认是显示的：按当前界面状态立刻纠正
   await syncPreviewVisible();
 }
@@ -34,12 +34,13 @@ async function loadPreview(path, duration) {
   if (currentPath === path) { await applyPreviewSource(f); return; }
   try {
     await invoke("preview_load", { path });
+    clearPreviewIssue();
     currentPath = path;
     await syncPreviewVisible();
     $("onboard").style.display = "none";
     for (let i = 0; i < 30; i++) { await refreshState(); if (previewDuration > 0) break; await new Promise(r => setTimeout(r, 100)); }
     await applyPreviewSource(f);
-  } catch (e) { setStatus(`加载预览失败: ${e}`, "err"); }
+  } catch (e) { showPreviewIssue(e); }
 }
 
 function totalDuration() { if(appMode==="transcode")return files[Math.max(0,sel)]?.duration||0;return files.reduce((a, f) => a + (f.duration || 0), 0); }
@@ -298,4 +299,15 @@ $("btnAddMore").onclick = pickFiles;
 $("tbFolder").onclick = () => {
   const path=effectiveOutputDir() || appPreferences?.export.output.folder;
   if(path)invoke("reveal_path",{path}).catch(e=>setStatus(String(e),"warn"));
+};
+
+function showPreviewIssue(error){
+ $("previewIssueDetails").textContent=String(error);$("previewIssue").classList.remove("hide");
+ setStatus("无法预览，请点击“重试预览”。","warn");
+}
+function clearPreviewIssue(){ $("previewIssue").classList.add("hide");$("previewIssueDetails").textContent=""; }
+$("previewRetry").onclick=async()=>{
+ if(busy)return;$("previewRetry").disabled=true;
+ try{await previewAttach();if(previewReady&&sel>=0){const f=files[sel];currentPath="";await loadPreview(f.path,f.duration);}}
+ finally{$("previewRetry").disabled=false;}
 };

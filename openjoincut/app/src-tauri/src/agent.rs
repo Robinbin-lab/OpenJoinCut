@@ -30,6 +30,9 @@ pub struct Task {
     pub started_at_ms: u64,
     #[serde(default)]
     pub elapsed_ms: u64,
+    // Window replacement permission belongs to this webview session only.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    replace_revision: Option<u64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Receipt {
@@ -309,6 +312,19 @@ unsafe fn libc_time() -> String {
     );
     String::from_utf8_lossy(&out[..n]).into_owned()
 }
+fn workspace_admission(app: &AppHandle, replace: bool) -> Result<Option<u64>, Response> {
+    let state = app.state::<crate::AppState>();
+    let workspace = state.workspace.lock().unwrap();
+    if workspace.revision.is_none() || workspace.working {
+        return Err(error(app, 75, "WORKSPACE_BUSY", "窗口正在初始化或处理工程，请稍后提交"));
+    }
+    if workspace.dirty && !replace {
+        return Err(error(app, 73, "WORKSPACE_DIRTY",
+            "当前窗口有未保存更改。请先保存；若确认放弃更改，请设置 replace_workspace:true 后提交"));
+    }
+    Ok(workspace.revision.filter(|_| replace && workspace.dirty))
+}
+
 pub fn dispatch(app: &AppHandle, r: Request) -> Response {
     let state = app.state::<crate::AppState>();
     let c = &state.agent;
@@ -336,7 +352,7 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
             app,
             71,
             "SSD_STAGING_FROZEN",
-            "本轮 CLI 测试仅支持直接处理；SSD 中转保持冻结，未读取工作目录或执行复制",
+            "SSD 中转暂不提供；未读取工作目录或复制素材。请明确选择直接处理后重新提交。",
         );
     }
     match r.action.as_str() {
@@ -465,10 +481,11 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
                 if state.cancel.lock().unwrap().is_some() {
                     return error(app, 75, "BUSY", "界面或接口已有任务在执行");
                 }
-                if state.project_dirty.load(Ordering::SeqCst) && !r.replace_workspace {
-                    return error(app,73,"WORKSPACE_DIRTY","当前窗口有未保存更改；明确提供 replace_workspace:true 才允许用新任务替换显示内容");
-                }
             }
+            let initial_replace_revision = match workspace_admission(app, r.replace_workspace) {
+                Ok(revision) => revision,
+                Err(response) => return response,
+            };
             let jobs = match batch::plan(
                 &openjoincut_engine::probe::ffprobe_from_ffmpeg(&crate::ffmpeg_bin()),
                 &r.inputs,
@@ -508,6 +525,15 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
                 Err(e) => return error(app, 71, "EXECUTION_PREFLIGHT", e),
             };
             let _ = budget;
+            let replace_revision = match workspace_admission(app, r.replace_workspace) {
+                Ok(revision) => revision,
+                Err(response) => return response,
+            };
+            // Authorization from the request must not silently apply to edits made
+            // during preflight. The webview also checks the revision before adoption.
+            if replace_revision.is_some() && replace_revision != initial_replace_revision {
+                return error(app, 73, "WORKSPACE_DIRTY", "提交期间窗口内容已更改，请重新确认是否替换");
+            }
             let id = format!("task-{}", control::nonce());
             let task = Task {
                 id: id.clone(),
@@ -523,6 +549,7 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
                 result_code: 0,
                 started_at_ms: 0,
                 elapsed_ms: 0,
+                replace_revision,
             };
             {
                 let mut s = c.store.lock().unwrap();
@@ -583,11 +610,11 @@ fn launch(
         .iter_mut()
         .find(|t| t.id == id)
         .ok_or("任务编号不存在")?;
-    if origin == "cli" && task.settings.execution.enabled() {
+    if task.settings.execution.enabled() && action.map(|a|a.0)!=Some("retry-save") {
         return Err(LaunchError {
             code: 71,
             kind: "SSD_STAGING_FROZEN",
-            message: "本轮 CLI 不继续或重试 SSD 中转任务；原恢复记录与成片保留，未执行清理".into(),
+            message: "SSD 中转暂不提供，不能继续或重试转码；原恢复记录与成片保留。已完成转码的文件可仅重试保存。".into(),
             data: serde_json::json!({"id":id,"state":task.state}),
         });
     }
@@ -866,6 +893,7 @@ pub async fn gui_run(
                     result_code: 0,
                     started_at_ms: 0,
                     elapsed_ms: 0,
+                    replace_revision: None,
                 });
             }
         }
@@ -976,6 +1004,7 @@ pub fn gui_save_session(
         result_code: 0,
         started_at_ms: (control::nonce() / 1000000) as u64,
         elapsed_ms: 0,
+        replace_revision: None,
     };
     s.tasks.push(task.clone());
     drop(s);

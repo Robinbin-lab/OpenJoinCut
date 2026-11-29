@@ -22,7 +22,7 @@ async function selectSourceAudio(index,value){
   try{
     if(currentIndex()===index)await invoke('preview_audio_stream',{index:value});
     historyCommit();updateProjectState();paintSourceAudio();await refreshPlan();
-    setStatus(value===-1?'该素材不导出音频；如与有声素材拼接，此段补静音':'音轨选择已用于预览和导出，并随工程保存','ok');
+    setStatus(value===-1?'该素材不导出音频；如与有声素材拼接，此段补静音':'音轨已切换','ok');
   }catch(e){f.source=previous;paintSourceAudio();throw e;}
 }
 function paintAudioChoices(){

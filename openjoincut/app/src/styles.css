@@ -443,7 +443,6 @@ input[aria-invalid="true"] {border-color:#ffaaa1;outline-color:#ffaaa1}
 .batch-queue-row[data-status="done"]>b{color:#9ee2bc}
 .batch-queue-row button{margin-left:8px}
 #batchMeter i{display:block;height:100%;background:#4ca5e9;width:0}
-#batchQueue{max-height:340px;overflow:auto}
 .batch-dialog .dlg-foot{flex-shrink:0;padding:14px 22px;gap:10px}
 .batch-dialog .pref-note{font-size:12px;line-height:1.6}
 @media(max-width:700px){.batch-fields{grid-template-columns:1fr}.batch-body{padding:12px}.batch-dialog .dlg-foot{flex-wrap:wrap}}
@@ -471,3 +470,30 @@ input[aria-invalid="true"] {border-color:#ffaaa1;outline-color:#ffaaa1}
 .batch-queue-row[data-status="source_damaged"],.batch-queue-row[data-status="verification_failed"],.batch-queue-row[data-status="review_required"]{border-left:3px solid #efb65c;padding-left:12px}
 .batch-queue-row[data-status="verification_failed"] b{color:#ff9696}
 .batch-queue-row[data-status="source_damaged"] b,.batch-queue-row[data-status="review_required"] b{color:#efc879}
+
+/* Consumer task results: summaries stay visible, diagnostics are on demand. */
+.batch-file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.batch-file-actions,.batch-file-details{grid-column:1/-1}
+.batch-file-actions:empty{display:none}
+.batch-file-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.batch-file-actions button{margin:0}
+.batch-file-details{font-size:12px;color:#bdcbdd}
+.batch-file-details summary{cursor:pointer;padding:8px 0;width:fit-content}
+.batch-file-details summary:focus-visible{outline:2px solid #82c7ff;outline-offset:2px}
+.batch-file-details p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.batch-file-details pre,#batchFailureRaw,#jobTechnicalRaw,#projectDialogText pre,.preview-issue pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font-size:11px}
+.batch-queue-row .batch-warning{color:#ffcf7e}
+.batch-queue-row[data-status="output_invalid"]{border-left:3px solid #efb65c;padding-left:12px}
+.batch-queue-row[data-status="output_invalid"]>b,.batch-queue-row[data-status="save_error"]>b{color:#ffcf7e}
+.execution-notice,.preview-issue{padding:12px;border:1px solid #b88a45;background:#353335;color:#ffdaa0;margin:8px 0}
+.preview-issue button{margin-left:12px}
+.preview-issue details{margin-top:8px}
+.batch-dialog .batch-fields{gap:12px 18px}
+.batch-dialog[open]{display:block}
+.batch-dialog .batch-body{max-height:calc(92vh - 148px)}
+.batch-dialog .dlg-head,.batch-dialog .dlg-foot{position:sticky;background:#2f3a4b;z-index:2}
+.batch-dialog .dlg-head{top:0}.batch-dialog .dlg-foot{bottom:0}
+
+#batchProgress pre{max-height:none;overflow:visible}
+#batchJobTitle:focus{outline:none}
+.batch-queue-row[data-warning="true"]>b{color:#ffcf7e}

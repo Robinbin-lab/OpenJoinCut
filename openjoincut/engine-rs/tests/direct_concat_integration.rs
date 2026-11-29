@@ -63,14 +63,19 @@ fn chapters_longer_than_an_hour_keep_quicktime_track_times() {
  std::fs::remove_dir_all(d).unwrap();
 }
 #[test]
-fn changing_timestamp_step_mid_file_fails_without_replacing_output() {
- let d=dir("bad_clock");let raw=d.join("raw.mp4");let src=d.join("broken.mp4");let out=d.join("existing.mp4");
+fn declared_mid_file_hold_is_preserved_without_inventing_a_cfr_clock() {
+ let d=dir("bad_clock");let raw=d.join("raw.mp4");let src=d.join("broken.mp4");let out=d.join("fixed.mp4");
  run(&["-v","error","-y","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=8","-c:v","libx264","-bf","3","-g","30",raw.to_str().unwrap()]);
  run(&["-v","error","-y","-i",raw.to_str().unwrap(),"-c","copy","-bsf:v","setts=pts='DTS+gte(N,180)*40':dts='DTS+gte(N,180)*40'",src.to_str().unwrap()]);
- std::fs::write(&out,b"previous completed export").unwrap();
+ let original=std::fs::read(&src).unwrap();
  let result=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{repair_bframes:true,mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{});
- assert!(result.is_err(),"unsupported clock discontinuity must not be silently repaired");
- assert_eq!(std::fs::read(&out).unwrap(),b"previous completed export");
+ let stats=result.unwrap().diagnostics.unwrap();assert_eq!(stats["default_visible_slots"],true);
+ assert_eq!(hashes(src.to_str().unwrap(),"0:v:0"),hashes(out.to_str().unwrap(),"0:v:0"));
+ let clock=|path:&Path|{let o=Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_packets","-show_entries","packet=pts,duration,flags","-of","json"]).arg(path).output().unwrap();let x:serde_json::Value=serde_json::from_slice(&o.stdout).unwrap();let mut slots:Vec<_>=x["packets"].as_array().unwrap().iter().filter(|p|!p["flags"].as_str().unwrap().contains('D')).map(|p|(p["pts"].as_i64().unwrap(),p["duration"].as_i64().unwrap())).collect();slots.sort();slots};
+ // MP4 stts describes decode durations. After POC correction a packet duration
+ // need not belong to the same presentation slot; sorted PTS must retain the hold.
+ assert_eq!(clock(&src).iter().map(|x|x.0).collect::<Vec<_>>(),clock(&out).iter().map(|x|x.0).collect::<Vec<_>>(),"declared presentation positions/hold changed");
+ assert_eq!(std::fs::read(&src).unwrap(),original);
  assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|x|x.file_name().to_string_lossy().starts_with(".openjoincut-export")));
  std::fs::remove_dir_all(d).unwrap();
 }

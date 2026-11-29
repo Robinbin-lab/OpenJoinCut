@@ -151,3 +151,6 @@ mod tests {
         assert!(!a.iter().any(|x| x == "-movflags"), "{a:?}");
     }
 }
+
+/// Movie clock is explicit and follows output audio precision; does not change stream clocks.
+pub(crate) fn push_movie_clock(args:&mut Vec<String>,out:&str,audio_rate:Option<u32>){if matches!(Container::from_path(out),Container::Mp4|Container::Mov){args.extend(["-movie_timescale".into(),audio_rate.filter(|r|*r>0).unwrap_or(1000).to_string()]);}}

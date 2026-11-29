@@ -18,7 +18,7 @@ pub fn prepare(
     output: &str,
     token: &CancelToken,
 ) -> Result<Option<Task>, MergeError> {
-    execution.validate().map_err(MergeError::Io)?;
+    execution.validate_new_task().map_err(MergeError::Io)?;
     if !execution.enabled() {
         return Ok(None);
     }

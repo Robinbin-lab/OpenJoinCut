@@ -17,7 +17,7 @@ function resetHistory(){editHistory=[{...historyState(),label:"初始状态"}];h
 function historyCommit(){
   if(!projectInitialized||busy||historyRestoring||projectWorking||mediaImporting||!editHistory.length)return;
   const state=historyState(),previous=editHistory[historyIndex];
-  if(projectFingerprint(state.document)===projectFingerprint(previous.document)){paintHistory();return;}
+  if(projectEditFingerprint(state.document)===projectEditFingerprint(previous.document)){paintHistory();return;}
   const label=historyLabel(previous.document,state.document),now=Date.now();
   const coalesce=historyIndex===editHistory.length-1&&historyIndex>0&&previous.label===label&&now-historyLastTime<750&&["调整导出设置","调整分割参数"].includes(label);
   editHistory.splice(historyIndex+1);

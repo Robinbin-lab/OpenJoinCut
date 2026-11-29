@@ -1,6 +1,19 @@
 //! Bounded observations from the existing encode, not an additional decode pass.
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
+pub struct InputFailure {
+    pub kind:String,
+    pub input:String,
+    pub stream_kind:String,
+    pub stream_index:Option<u32>,
+    pub stage:String,
+    pub media_time_seconds:Option<f64>,
+    pub exit_code:Option<i32>,
+    pub detail:String,
+    pub cleanup_warning:Option<String>,
+}
+
 const TAIL_BYTES: usize = 1024;
 const EXAMPLE_BYTES: usize = 256;
 const EXAMPLES: usize = 3;
@@ -103,9 +116,16 @@ pub struct Warning {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscodeDiagnostics {
+    pub input_failure:Option<InputFailure>,
+    pub observed_stage_error:bool,
+    pub last_critical_stage:Option<StageRun>,
     pub process: RunDiagnostics,
     pub input_probe: LogSummary,
     pub repair_probe: Option<LogSummary>,
+    /// Native packet-clock plan; bounded metadata, not a full decode verdict.
+    pub timing_repair: Option<serde_json::Value>,
+    pub failure_stage: Option<String>,
+    pub failure_detail: Option<String>,
     pub output_probe: LogSummary,
     pub source_container_frames: Option<u64>,
     pub output_container_frames: Option<u64>,
@@ -139,7 +159,7 @@ impl TranscodeDiagnostics {
         (self.process_input_origin!="intermediate" && self.process.log.input_decode_error_lines > 0) || self.input_probe.input_decode_error_lines > 0
     }
     pub(crate) fn needs_review(&self) -> bool {
-        self.stages.iter().any(|s|s.run.log.error_lines>0||s.run.log.suspected_corruption_lines>0) || self.process.log.error_lines > 0 || self.process.log.suspected_corruption_lines > 0
+        self.observed_stage_error || self.stages.iter().any(|s|stage_needs_review(&s.stage,&s.input_origin,&s.run)) || self.process.log.error_lines > 0 || self.process.log.suspected_corruption_lines > 0
             || !self.process.log.capture_complete || !self.process.progress.end_reported
             || self.repair_probe.as_ref().is_some_and(|p| p.error_lines > 0)
             || self.input_probe.error_lines > self.input_probe.chapter_reference_error_lines
@@ -253,24 +273,91 @@ mod tests {
 }
 
 // A small per-operation collector, scoped on the worker thread. No global task scheduler.
-#[derive(Debug,Clone,Default,serde::Serialize)]
-pub struct OperationReport {pub runs:Vec<StageRun>,pub warnings:Vec<Warning>,pub basic_check:Option<crate::output_check::Check>}
+#[derive(Debug,Clone,Default,serde::Serialize,serde::Deserialize)]
+pub struct OperationReport {
+    pub runs: Vec<StageRun>,
+    pub warnings: Vec<Warning>,
+    pub basic_check: Option<crate::output_check::Check>,
+    pub recovered_stages: Vec<StageRun>,
+    #[serde(default)]
+    pub observed_error: bool,
+    #[serde(default)]
+    pub last_critical_stage: Option<StageRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_chapter_recheck: Option<FinalChapterRecheck>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FinalChapterRecheck {
+    pub verified_chapters: usize,
+    pub recovered_probes: usize,
+}
 #[derive(Debug,Clone,PartialEq,serde::Serialize,serde::Deserialize)]
 pub struct StageRun {pub stage:String,pub input_origin:String,pub run:RunDiagnostics}
-struct Active {sources:Vec<String>,report:OperationReport}
+struct Active {
+    sources: Vec<String>,
+    report: OperationReport,
+    chapter_probes: Vec<StageRun>,
+    chapter_probe_count: usize,
+    last_other_error: Option<StageRun>,
+}
 thread_local!{static ACTIVE:std::cell::RefCell<Vec<Active>>=const {std::cell::RefCell::new(Vec::new())};}
 pub(crate) struct Scope;
-impl Scope {pub fn new(sources:Vec<String>)->Self{ACTIVE.with(|s|s.borrow_mut().push(Active{sources,report:Default::default()}));Self}pub fn report(&self)->OperationReport{ACTIVE.with(|s|s.borrow().last().map(|s|s.report.clone()).unwrap_or_default())}}
+impl Scope {
+    pub fn new(sources: Vec<String>) -> Self {
+        ACTIVE.with(|s| s.borrow_mut().push(Active {
+            sources,
+            report: Default::default(),
+            chapter_probes: Vec::new(),
+            chapter_probe_count: 0,
+            last_other_error: None,
+        }));
+        Self
+    }
+
+    pub fn report(&self) -> OperationReport { current_report() }
+
+    pub fn has_intermediate_chapter_errors(&self) -> bool {
+        ACTIVE.with(|s| s.borrow().last().is_some_and(|a| a.chapter_probe_count > 0))
+    }
+
+    pub fn resolve_intermediate_chapters(&self, verified_chapters: usize) {
+        ACTIVE.with(|s| {
+            let mut scopes = s.borrow_mut();
+            let Some(a) = scopes.last_mut() else { return };
+            if a.chapter_probe_count == 0 { return; }
+            a.report.runs.retain(|r| !intermediate_chapter_probe(&r.stage, &r.input_origin, &r.run));
+            a.report.recovered_stages.append(&mut a.chapter_probes);
+            a.report.final_chapter_recheck = Some(FinalChapterRecheck {
+                verified_chapters,
+                recovered_probes: std::mem::take(&mut a.chapter_probe_count),
+            });
+            a.report.observed_error = a.last_other_error.is_some();
+            a.report.last_critical_stage = a.last_other_error.clone();
+        });
+    }
+}
 impl Drop for Scope{fn drop(&mut self){ACTIVE.with(|s|{s.borrow_mut().pop();});}}
 pub(crate) fn notice(code:&str,message:String){ACTIVE.with(|s|{if let Some(a)=s.borrow_mut().last_mut(){if a.report.warnings.len()<32{a.report.warnings.push(Warning{code:code.into(),message});}}});}
+pub(crate) fn recovered_chapter_stage(stage:&str,run:RunDiagnostics){ACTIVE.with(|s|{if let Some(a)=s.borrow_mut().last_mut(){a.report.recovered_stages.push(StageRun{stage:stage.into(),input_origin:"intermediate".into(),run});}});}
 pub(crate) fn observe_run_inputs(stage:&str,inputs:&[String],run:&RunDiagnostics){ACTIVE.with(|s|{if let Some(a)=s.borrow_mut().last_mut(){
  let origin=if inputs.is_empty(){"unknown"}else if inputs.iter().all(|p|a.sources.contains(p)){"original"}else if inputs.iter().all(|p|!a.sources.contains(p)){"intermediate"}else{"mixed"};
  let mut d=TranscodeDiagnostics::started(run.clone(),None);d.process_input_origin=origin.into();
  for w in d.warnings(){if !a.report.warnings.iter().any(|x|x.code==w.code)&&a.report.warnings.len()<32{a.report.warnings.push(w);}}
+ if stage_needs_review(stage,origin,run){
+    let entry = StageRun {stage:stage.into(),input_origin:origin.into(),run:run.clone()};
+    a.report.observed_error = true;
+    a.report.last_critical_stage = Some(entry.clone());
+    if intermediate_chapter_probe(stage, origin, run) {
+        a.chapter_probe_count += 1;
+        if a.chapter_probes.len() < 32 { a.chapter_probes.push(entry); }
+    } else {
+        a.last_other_error = Some(entry);
+    }
+ }
  // Keep exceptional stage summaries only; clean segments have no growing log payload.
  if (run.log.error_lines>0||run.log.warning_lines>0||!run.log.capture_complete)&&a.report.runs.len()<32{a.report.runs.push(StageRun{stage:stage.into(),input_origin:origin.into(),run:run.clone()});}
 }});}
-impl OperationReport {pub(crate) fn needs_review(&self)->bool{self.runs.iter().any(|r|r.run.log.error_lines>0||r.run.log.suspected_corruption_lines>0||!r.run.log.capture_complete)}}
+impl OperationReport {pub(crate) fn needs_review(&self)->bool{self.observed_error||self.runs.iter().any(|r|stage_needs_review(&r.stage,&r.input_origin,&r.run))}}
 
 pub(crate) fn observe_probe(path:&str,log:LogSummary){if log.error_lines==0&&log.warning_lines==0{return;}let run=RunDiagnostics{exit_code:Some(0),progress:ProgressCounts{end_reported:true,..Default::default()},log};observe_run_inputs("metadata_probe",&[path.into()],&run);}
 #[cfg(test)]mod closeout_tests{
@@ -281,3 +368,62 @@ pub(crate) fn observe_probe(path:&str,log:LogSummary){if log.error_lines==0&&log
 }
 
 #[cfg(test)]mod chapter_origin_tests {use super::*;#[test]fn known_input_chapter_issue_is_warned_not_claimed_as_new_damage(){let mut d=TranscodeDiagnostics::started(RunDiagnostics{exit_code:Some(0),progress:ProgressCounts{end_reported:true,..Default::default()},log:LogSummary{capture_complete:true,..Default::default()}},None);d.input_probe.observe_probe_error("[mov @ fixture] Referenced QT chapter track not found");assert!(!d.source_damaged());assert!(!d.needs_review());assert!(d.warnings().iter().any(|w|w.code=="INPUT_CHAPTER_REFERENCE_ERROR"));}}
+pub(crate) fn current_report()->OperationReport{ACTIVE.with(|s|s.borrow().last().map(|a|a.report.clone()).unwrap_or_default())}
+
+fn stage_needs_review(stage:&str,origin:&str,run:&RunDiagnostics)->bool{let chapter_only=stage=="metadata_probe"&&origin=="original"&&run.log.error_lines==run.log.chapter_reference_error_lines;(!chapter_only&&run.log.error_lines>0)||run.log.suspected_corruption_lines>0||!run.log.capture_complete}
+
+fn intermediate_chapter_probe(stage: &str, origin: &str, run: &RunDiagnostics) -> bool {
+    let log = &run.log;
+    stage == "metadata_probe"
+        && origin == "intermediate"
+        && run.exit_code == Some(0)
+        && log.capture_complete
+        && log.chapter_reference_error_lines > 0
+        && log.error_lines == log.chapter_reference_error_lines
+        && log.input_decode_error_lines == 0
+        && log.suspected_corruption_lines == 0
+}
+#[cfg(test)]mod bounded_fact_regression {
+ use super::*;
+ #[test]fn important_facts_outlive_the_32_stage_display_limit(){
+  let scope=Scope::new(vec!["source".into()]);
+  for _ in 0..40 {let mut run=RunDiagnostics::default();run.log.capture_complete=true;run.log.observe("[audit @ 0] [warning] ordinary diagnostic");observe_run_inputs("segment",&["source".into()],&run);}
+  assert_eq!(scope.report().runs.len(),32);assert!(!scope.report().needs_review());
+  let mut run=RunDiagnostics::default();run.log.capture_complete=true;run.log.observe("[h264 @ 0] [error] Error while decoding stream");observe_run_inputs("late segment",&["source".into()],&run);
+  assert_eq!(scope.report().runs.len(),32);assert!(scope.report().needs_review());assert!(scope.report().observed_error);assert_eq!(scope.report().last_critical_stage.as_ref().unwrap().stage,"late segment");
+  let stored=serde_json::to_string(&scope.report()).unwrap();let restored:OperationReport=serde_json::from_str(&stored).unwrap();assert!(restored.needs_review());
+ }
+
+ #[test]
+ fn final_chapter_recheck_resolves_only_the_intermediate_probe_even_after_the_log_cap() {
+    let scope = Scope::new(vec!["source".into()]);
+    let mut warning = LogSummary { capture_complete: true, ..Default::default() };
+    warning.observe("[mux @ 0] [warning] ordinary diagnostic");
+    for _ in 0..32 { observe_probe("source", warning.clone()); }
+
+    let mut chapter = LogSummary { capture_complete: true, ..Default::default() };
+    chapter.observe_probe_error("[mov @ 0] Referenced QT chapter track not found");
+    {
+        let _isolated_scope = Scope::new(vec!["source".into()]);
+        observe_probe("intermediate", chapter.clone());
+        assert!(current_report().needs_review());
+        _isolated_scope.resolve_intermediate_chapters(2);
+        let report = current_report();
+        assert!(!report.needs_review());
+        assert_eq!(report.recovered_stages[0].run.log, chapter);
+        assert_eq!(report.final_chapter_recheck.unwrap().verified_chapters, 2);
+        let persisted = serde_json::to_vec(&current_report()).unwrap();
+        assert!(!serde_json::from_slice::<OperationReport>(&persisted).unwrap().needs_review());
+    }
+
+    let mut media_error = chapter.clone();
+    media_error.observe_probe_error("[h264 @ 0] Error while decoding stream");
+    observe_probe("intermediate-with-media-error", media_error);
+    observe_probe("another-intermediate", chapter.clone());
+    scope.resolve_intermediate_chapters(2);
+    let report = scope.report();
+    assert_eq!(report.recovered_stages[0].run.log, chapter);
+    assert!(report.needs_review());
+    assert_eq!(report.last_critical_stage.unwrap().run.log.input_decode_error_lines, 1);
+ }
+}

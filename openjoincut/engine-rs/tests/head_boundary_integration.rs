@@ -62,11 +62,14 @@ fn video_only_edited_head_is_repaired_without_creating_audio(){
 }
 
 #[test]
-fn edited_head_does_not_hide_a_later_video_clock_gap_or_overwrite_existing_output(){
-    let d=folder("late-gap");let (_,flat)=fixture(&d,false,true);let out=d.join("existing.mp4");std::fs::write(&out,b"retain previous result").unwrap();
+fn edited_head_keeps_a_declared_later_video_hold_and_default_visible_pictures(){
+    let d=folder("late-gap");let (_,flat)=fixture(&d,false,true);let out=d.join("fixed.mp4");
     assert_eq!(bframes::inspect(&flat).unwrap().status,"repairable");
-    let err=smart_merge("ffmpeg",&[flat],out.to_str().unwrap(),&options(),|_|{}).unwrap_err();
-    assert!(err.to_string().contains("video clock changed"),"{err}");assert_eq!(std::fs::read(&out).unwrap(),b"retain previous result");
+    let result=smart_merge("ffmpeg",&[flat.clone()],out.to_str().unwrap(),&options(),|_|{}).unwrap();
+    assert_eq!(result.diagnostics.unwrap()["default_visible_slots"],true);
+    let hashes=|p:&str|pictures(p).iter().map(|line|line.rsplit(',').next().unwrap().trim().to_owned()).collect::<Vec<_>>();
+    assert_eq!(hashes(&flat),hashes(out.to_str().unwrap()));
+    assert_eq!(audio_packets(&flat),audio_packets(out.to_str().unwrap()));decode(out.to_str().unwrap());
     assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|e|e.file_name().to_string_lossy().starts_with(".openjoincut-export")));std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -85,7 +88,12 @@ fn edited_head_preserves_a_declared_audio_extension_without_normalizing_it(){
 fn multiple_edited_heads_keep_video_and_require_permission_for_partial_audio_preroll(){
     let d=folder("multi");let (_,flat)=fixture(&d,false,false);let out=d.join("joined.mp4");
     let error=smart_merge("ffmpeg",&[flat.clone(),flat.clone()],out.to_str().unwrap(),&options(),|_|{}).unwrap_err();assert!(error.to_string().contains("audio_timing"));assert!(!out.exists());
-    let mut opts=options();opts.repair_policy=openjoincut_engine::RepairPolicy::Audio;
+    let mut opts=options();opts.repair_policy=openjoincut_engine::RepairPolicy::Audio;opts.no_overwrite=true;
+    std::fs::write(&out,b"another output").unwrap();
+    let occupied=smart_merge("ffmpeg",&[flat.clone(),flat.clone()],out.to_str().unwrap(),&opts,|_|{}).unwrap_err();
+    assert!(occupied.to_string().contains("输出文件已存在"),"{occupied}");
+    assert_eq!(std::fs::read(&out).unwrap(),b"another output");
+    std::fs::remove_file(&out).unwrap();
     let result=smart_merge("ffmpeg",&[flat.clone(),flat.clone()],out.to_str().unwrap(),&opts,|_|{}).unwrap();
     assert!(result.transcoded.is_empty());let diag=result.diagnostics.unwrap();assert_eq!(diag["route"],"repair-then-copy-concat");assert_eq!(diag["requires_encoding"],true);assert_eq!(diag["repaired_timestamp_files"],2);assert_eq!(diag["audio_encoded_files"],2);assert_eq!(diag["video_encoded"],false);
     let expected=payload(&flat,"0:v:0");assert_eq!(payload(out.to_str().unwrap(),"0:v:0"),[expected.clone(),expected].concat());

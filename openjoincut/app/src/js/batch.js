@@ -1,9 +1,9 @@
 /* Independent transcoding. Queue documents contain references, never media bytes. */
-const batchDefaults=()=>({preset:"balanced-hevc",codec:"hevc",hw:"auto",rate_control:"quality",quality:null,bitrate_kbps:null,width:null,height:null,fps:null,fit:"fit",speed:1,audio_mode:"auto",audio_bitrate_kbps:192,sample_rate:null,channels:null,format:"mp4",folder:"",collision:"rename",skip_target:true,continue_on_error:true,skip_unsupported:appPreferences?.batch_skip_unsupported??false,threads:null,keyframe_interval:null,repair_bframes:null,execution:{mode:"direct",work_dir:appPreferences?.ssd_work_dir||"",verification:appPreferences?.ssd_verification||"sha256"}});
+const batchDefaults=()=>({preset:"balanced-hevc",codec:"hevc",hw:"auto",rate_control:"quality",quality:null,bitrate_kbps:null,width:null,height:null,fps:null,fit:"fit",speed:1,audio_mode:"auto",audio_bitrate_kbps:192,sample_rate:null,channels:null,format:"mp4",folder:"",collision:"rename",skip_target:true,continue_on_error:true,parallel_jobs:1,skip_unsupported:appPreferences?.batch_skip_unsupported??false,threads:null,keyframe_interval:null,repair_bframes:null,execution:{mode:"direct",work_dir:appPreferences?.ssd_work_dir||"",verification:appPreferences?.ssd_verification||"sha256"}});
 let batchSettings=batchDefaults(),batchJobs=[],batchKey="",batchPlanning=false,batchGeneration=0,batchStarting=false,batchCancelling=false,batchStartedAt=0,batchOverall=0,batchTimer=0,batchShowingProgress=false,batchSaving=false;
-const batchStatus=s=>({pending:"待转码",running:"正在转码",done:"已完成",error:"失败",save_error:"成片待保存",cleanup_pending:"成片完成 · 临时文件待清理",cancelled:"已取消",skipped:"已跳过",source_damaged:"源损坏 · 已隔离",output_invalid:"输出异常 · 已保留",review_required:"需复核 · 已隔离"}[s]||"待转码");
+const batchStatus=s=>batchJobView({status:s}).status;
 const batchInputs=()=>files.map(f=>({path:f.path,source:{...sourceOptions(f),picture:effectivePicture(f)}}));
-const batchFingerprint=()=>JSON.stringify({inputs:batchInputs(),settings:batchSettings});
+const batchFingerprint=()=>stableBatchKey({inputs:batchInputs(),settings:batchSettings});
 function batchQueueProgress(){const total=batchJobs.reduce((n,j)=>n+j.duration,0);return total?batchJobs.reduce((n,j)=>n+j.duration*(["done","skipped","cleanup_pending","source_damaged","output_invalid","review_required"].includes(j.status)?1:j.progress/100),0)/total*100:0;}
 function batchStamp(){const d=new Date(),p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;}
 function restoreBatchDocument(doc,relocated=false,history=false){
@@ -11,9 +11,9 @@ function restoreBatchDocument(doc,relocated=false,history=false){
   batchSettings={...batchDefaults(),...(doc?.settings||{})};delete batchSettings.verification;batchJobs=projectClone(doc?.jobs||[]);batchKey=doc?.key||"";
   // v6 queue signatures predate the repair setting. Normalize added defaults
   // before comparing, so an upgrade does not forget completed files.
-  if(batchKey){try{const key=JSON.parse(batchKey);key.settings={...batchDefaults(),...key.settings};delete key.settings.verification;batchKey=JSON.stringify(key);}catch{batchKey="";}}
+  if(batchKey){try{const key=JSON.parse(batchKey);key.settings={...batchDefaults(),...key.settings};delete key.settings.verification;batchKey=stableBatchKey(key);}catch{batchKey="";}}
   for(const j of batchJobs){if(j.status==="verification_pending")j.status="review_required";if(j.status==="verification_failed")j.status="output_invalid";}
-  if(!history)for(const j of batchJobs)if(j.status==="running"){if(["full_decode","output_check"].includes(j.stage)&&j.retained_output){j.status="review_required";j.error="旧版中断的成片已保留，需人工复核；本版不再执行通用全片校验";}else if((["saving","returning","verifying","decode_verify","cleanup"].includes(j.stage))&&(j.retained_output||j.transfer_recovery)){j.status="save_error";j.error="上次保存中断，成片已保留，可仅重试保存";}else{j.status="cancelled";j.progress=0;j.error="上次处理中断，继续时从本文件开头重试";}}
+  if(!history)for(const j of batchJobs)if(j.status==="running"){if(["full_decode","output_check"].includes(j.stage)&&j.retained_output){j.status="review_required";j.error="上次检查中断，请查看生成文件。";}else if((["saving","returning","verifying","decode_verify","cleanup"].includes(j.stage))&&(j.retained_output||j.transfer_recovery)){j.status="save_error";j.error="上次保存中断，请重试保存。";}else{j.status="cancelled";j.progress=0;j.error="上次处理中断，继续时将重新处理当前文件。";}}
   if(relocated || batchKey!==batchFingerprint()){agentTaskId="";batchJobs=[];batchKey="";}
   batchShowingProgress=false;paintBatchSettings();
 }
@@ -23,8 +23,8 @@ function paintBatchWorkspace(){
   setStatus(`${batchSettings.preset==="balanced-hevc"?"均衡 · H.265 硬件":batchSettings.codec==="hevc"?"H.265":"H.264"} · ${files.length} 个文件，分别输出`);
   for(const el of document.querySelectorAll("[data-batch-index]"))el.textContent=batchStatus(batchJobs.find(j=>j.index===Number(el.dataset.batchIndex))?.status||"pending");
 }
-const batchFields={batchPreset:"preset",batchCodec:"codec",batchHw:"hw",batchRate:"rate_control",batchQuality:"quality",batchBitrate:"bitrate_kbps",batchFps:"fps",batchFit:"fit",batchSpeed:"speed",batchAudioMode:"audio_mode",batchAudioBitrate:"audio_bitrate_kbps",batchSampleRate:"sample_rate",batchChannels:"channels",batchFormat:"format",batchFolder:"folder",batchCollision:"collision",batchThreads:"threads",batchGop:"keyframe_interval"};
-const batchNumeric=new Set(["quality","bitrate_kbps","fps","speed","audio_bitrate_kbps","sample_rate","channels","threads","keyframe_interval"]);
+const batchFields={batchPreset:"preset",batchCodec:"codec",batchHw:"hw",batchRate:"rate_control",batchQuality:"quality",batchBitrate:"bitrate_kbps",batchFps:"fps",batchFit:"fit",batchSpeed:"speed",batchAudioMode:"audio_mode",batchAudioBitrate:"audio_bitrate_kbps",batchSampleRate:"sample_rate",batchChannels:"channels",batchFormat:"format",batchFolder:"folder",batchCollision:"collision",batchThreads:"threads",batchGop:"keyframe_interval",batchParallelJobs:"parallel_jobs"};
+const batchNumeric=new Set(["quality","bitrate_kbps","fps","speed","audio_bitrate_kbps","sample_rate","channels","threads","keyframe_interval","parallel_jobs"]);
 function paintBatchSettings(){
   for(const [id,key] of Object.entries(batchFields)){const el=$(id);if(el.tagName==="SELECT")setProjectSelect(id,batchSettings[key]);else el.value=batchSettings[key]??"";}
   const size=batchSettings.width?`${batchSettings.width}x${batchSettings.height}`:"";
@@ -36,17 +36,18 @@ function paintBatchSettings(){
 function paintBatchControls(){
   const balanced=batchSettings.preset==="balanced-hevc";
   $("batchPreset").querySelector('[value="balanced-hevc"]').disabled=hwInfo?.hevc!=="hevc_videotoolbox";
-  $("batchHw").options[0].textContent=hwInfo?.family==="videotoolbox"?"Apple 硬件编码":"硬件编码（实际检测）";
+  $("batchHw").options[0].textContent=hwInfo?.family==="videotoolbox"?"Apple 硬件编码":"硬件编码";
   $("batchQuality").disabled=balanced;
   $("batchQuality").placeholder=balanced?"自动（均衡）":"默认：H.264 21 / H.265 24";
-  $("batchQualityHint").textContent=balanced?"均衡使用已验证的 Apple H.265 硬件参数；支持 8 位 SDR。":"质量参数使用统一的 0–51 档位，数值越小质量越高；程序按编码器映射，不能直接比较不同编码器的数值。";
+  $("batchQualityHint").textContent=balanced?"使用 Apple H.265 硬件编码，兼顾速度和文件大小。支持 8 位 SDR。":"数值越小，质量越高、文件通常越大。不同编码器的参数分别生效。";
   $("batchQualityLabel").classList.toggle("hide",batchSettings.rate_control!=="quality");$("batchBitrateLabel").classList.toggle("hide",batchSettings.rate_control!=="bitrate");
   for(const id of ["batchWidthLabel","batchHeightLabel"])$(id).classList.toggle("hide",$("batchSize").value!=="custom");
   $("batchFit").disabled=!batchSettings.width;
   $("batchThreads").disabled=batchSettings.hw!=="cpu";
+  $("batchParallelJobs").disabled=batchJobs.length>0;
   const audioDisabled=["copy","none"].includes(batchSettings.audio_mode);
   for(const id of ["batchAudioBitrate","batchSampleRate","batchChannels"])$(id).disabled=audioDisabled;
-  $("batchSubtitle").textContent=`${files.length} 个文件，分别输出 · 原文件保留`;
+  $("batchSubtitle").textContent=`${files.length} 个视频，分别保存`;
 }
 function paintBatchAudio(){
   const box=$("batchAudioChoices");box.replaceChildren();
@@ -91,7 +92,7 @@ function paintBatchLocation(){
   $("batchFolder").value=batchSettings.folder;
   $("batchFolder").title=batchSettings.folder;
   if(custom)batchLastCustomFolder=batchSettings.folder;
-  $("batchLocationHint").textContent=custom?"所有成片分别输出到这个文件夹；原文件保留。此选择会随工程保存。":"每个成片保存到对应原视频所在的文件夹，原文件保留。";
+  $("batchLocationHint").textContent=custom?"所有成片保存到所选文件夹。":"成片保存到各自原视频所在的文件夹。";
 }
 async function pickBatchOutputFolder(){
   if(busy||batchStarting||batchFolderPicking)return;
@@ -125,35 +126,76 @@ async function prepareBatch(){
   try{const jobs=await invoke("plan_batch",{inputs:batchInputs(),settings:batchSettings,stamp:batchStamp()});if(version!==batchGeneration||key!==batchFingerprint())return false;batchJobs=jobs;batchKey=key;return true;}
   finally{batchPlanning=false;$("batchStart").disabled=false;}
 }
-function showBatchProgress(){batchShowingProgress=true;$("batchSettings").classList.add("hide");$("batchProgress").classList.remove("hide");$("batchTitle").textContent="批量转码进度";$("batchStart").classList.add("hide");$("batchNewQueue").classList.add("hide");$("batchRetry").classList.add("hide");$("batchCancel").textContent="取消任务";$("batchJobError").textContent="";paintBatchQueue();}
+function showBatchProgress(){const entering=!batchShowingProgress;batchShowingProgress=true;if(entering)$("batchProgress").scrollTop=0;$("batchSettings").classList.add("hide");$("batchProgress").classList.remove("hide");$("batchTitle").textContent="批量转码进度";$("batchStart").classList.add("hide");$("batchNewQueue").classList.add("hide");$("batchRetry").classList.add("hide");$("batchCancel").textContent="停止任务";setBatchProgressError("");paintBatchQueue();if(entering)$("batchJobTitle").focus();}
+const batchRows=new Map();
 function paintBatchQueue(){
   const counts={};for(const j of batchJobs)counts[j.status]=(counts[j.status]||0)+1;
-  const isolated=(counts.source_damaged||0)+(counts.output_invalid||0)+(counts.review_required||0);
-  const warned=batchJobs.filter(j=>j.warnings?.length).length;
-  const active=batchJobs.find(j=>j.status==="running"),elapsed=batchStartedAt?(performance.now()-batchStartedAt)/1000:0;
-  $("batchJobTitle").textContent=busy?(batchSaving?"正在保存成片（无需重新转码）":"正在批量转码"):isolated?"队列存在异常成片，已隔离":counts.error||counts.save_error?"队列已结束，部分失败":counts.cancelled||counts.pending?"队列已停止": warned?"队列处理完成，存在警告":"队列处理完成";
-  $("batchJobCurrent").textContent=active?`第 ${active.index+1} / ${files.length} 个 · ${active.input.split(/[\\/]/).pop()} · ${(active.stage==="output_check"?"成片基础检查":transferNames[active.stage])|| (active.stage==="repairing"?"无损修复时间戳":active.stage==="checking"?"检查输出目录与素材":active.stage==="saving"?"保存成片":"转码")} · ${Math.floor(active.progress)}%`:"每个文件独立输出";
-  $("batchJobStats").textContent=`完成 ${(counts.done||0)+(counts.cleanup_pending||0)} · 失败 ${counts.error||0} · 待保存 ${counts.save_error||0} · 隔离 ${isolated} · 跳过 ${counts.skipped||0} · 待处理 ${(counts.pending||0)+(counts.cancelled||0)} · 已用 ${fmtDur(elapsed)} · 本轮 ${Math.floor(batchOverall)}%`;
-  if(warned)$("batchJobStats").textContent+=` · 有警告 ${warned}`;
-  $("batchMeter").firstElementChild.style.width=`${batchOverall}%`;$("batchMeter").setAttribute("aria-valuenow",batchOverall);
-  const box=$("batchQueue");box.replaceChildren();
-  for(const j of batchJobs){const row=document.createElement("div");row.className="batch-queue-row";row.dataset.status=j.status;
-    const label=document.createElement("span");label.textContent=`${j.index+1}. ${j.input.split(/[\\/]/).pop()}`;row.append(label);
-    const status=document.createElement("b");status.textContent=batchStatus(j.status)+(j.status==="running"?` ${Math.floor(j.progress)}%`:"")+(j.warnings?.length?" · 有警告":"");row.append(status);
-    const detail=document.createElement("small");detail.textContent=(j.error||j.output.split(/[\\/]/).pop())+(j.repair_applied?"\nB 帧时间戳已无损修复 · 再按所选方案转码":j.timing_status==="repairable"&&batchSettings.repair_bframes===false?"\n未启用 B 帧修复，转码不保证恢复异常画面顺序":"");row.append(detail);
-    if(j.diagnostics){const outcome=document.createElement("small");outcome.textContent=`执行：${j.diagnostics.execution_result==="completed"?"已完成":"未确认"} · 保存：${({saved:"已保存",pending:"待重试",withheld:"异常保留",not_attempted:"尚未保存"})[j.diagnostics.save_result]||"未确认"}`;row.append(outcome);}
-    const check=document.createElement("small");check.textContent=j.status==="skipped"?"未执行转码，不计入成片完成":j.diagnostics?.basic_checks_passed?"基础输出检查：通过（非全片完整性认证）":j.diagnostics?.basic_check?.issues?.join("；")||"基础输出检查：未完成";row.append(check);
-    if(["source_damaged","output_invalid","review_required"].includes(j.status)){const note=document.createElement("small");note.textContent=`隔离位置：${j.retained_output}\n原素材保留；此文件不计入正常完成，不会通过仅重试保存自动提交。`;row.append(note);const b=document.createElement("button");b.className="btn-mini";b.textContent="查看隔离文件";b.onclick=()=>invoke("reveal_path",{path:j.retained_output}).catch(e=>$("batchJobError").textContent=String(e));row.append(b);}
-    for(const warning of j.warnings||[]){const note=document.createElement("small");note.textContent=`诊断提示：${warning.message}`;row.append(note);}
-    if(["save_error","cleanup_pending"].includes(j.status)){const retained=document.createElement("small");retained.textContent=j.status==="cleanup_pending"?"成片已保存并校验，只有本任务临时文件待清理。":`已保留完成编码的成片；仅重试保存不会重新转码。\n暂存位置：${j.retained_output}`;row.append(retained);const b=document.createElement("button");b.className="btn-mini";b.textContent=j.status==="cleanup_pending"?"重试清理临时文件":"仅重试保存";b.disabled=busy;b.onclick=()=>retryBatchSaves(j.index);row.append(b);}
-    if(["done","cleanup_pending"].includes(j.status)){const actions=document.createElement("div");actions.className="batch-file-actions";for(const [label,cmd] of [["播放","play_output"],["打开文件夹","reveal_path"]]){const b=document.createElement("button");b.className="btn-mini";b.textContent=label;b.onclick=()=>invoke(cmd,{path:j.output}).catch(e=>$("batchJobError").textContent=String(e));actions.append(b);}row.append(actions);}
-    if(j.status==="running"&&j.transfer&&["copying","verify_input","returning","verifying","decode_verify","cleanup","encoding","repairing"].includes(j.stage)){const p=document.createElement("small");p.textContent=transferProgressText(j.transfer);row.append(p);}
-    box.append(row);
-  }
+  const view=batchQueueView(batchJobs,busy,batchSaving),running=batchJobs.filter(j=>j.status==="running"),active=running[0];
+  const elapsed=batchStartedAt?(performance.now()-batchStartedAt)/1000:0;
+  $("batchJobTitle").textContent=view.title;
+  $("batchJobCurrent").textContent=running.length>1?`同时处理 ${running.length} 个文件`:active?`第 ${active.index+1} / ${batchJobs.length} 个 · ${active.input.split(/[\\/]/).pop()} · ${batchStageLabel(active.stage)} · ${Math.floor(active.progress)}%`:busy&&batchSaving?"正在保存视频。":view.pending?"继续时将重新处理未完成的文件。":"每个视频单独保存。";
+  $("batchJobStats").textContent=view.summary+(batchStartedAt?` · 用时 ${fmtDur(elapsed)}`:"")+(busy?` · 总进度 ${Math.floor(batchOverall)}%`:"");
+  $("batchMeter").classList.toggle("hide",!busy);$("batchMeter").firstElementChild.style.width=`${batchOverall}%`;$("batchMeter").setAttribute("aria-valuenow",batchOverall);
+  const box=$("batchQueue"),keys=new Set();
+  batchJobs.forEach((j,index)=>{
+    const key=JSON.stringify([j.index,j.input,j.output]);keys.add(key);
+    let item=batchRows.get(key);
+    if(!item){
+      const row=document.createElement("div");row.className="batch-queue-row";row.setAttribute("role","listitem");
+      const name=document.createElement("span"),status=document.createElement("b"),message=document.createElement("small"),warning=document.createElement("small"),actions=document.createElement("div");
+      name.className="batch-file-name";warning.className="batch-warning";actions.className="batch-file-actions";
+      const details=document.createElement("details"),summary=document.createElement("summary"),body=document.createElement("div");details.className="batch-file-details";details.append(summary,body);
+      details.addEventListener("toggle",()=>{if(details.open)updateBatchDetails(item);});
+      row.append(name,status,message,warning,actions,details);item={row,name,status,message,warning,actions,details,summary,body,actionKey:"",detailKey:"",job:j};batchRows.set(key,item);
+    }
+    item.job=j;const v=batchJobView(j);item.row.dataset.status=j.status;item.row.dataset.warning=String(v.warnings.length>0);
+    item.name.textContent=`${j.index+1}. ${j.input.split(/[\\/]/).pop()}`;item.name.title=j.input.split(/[\\/]/).pop();
+    item.status.textContent=v.status+(j.status==="running"?` ${Math.floor(j.progress)}%`:"");
+    item.message.textContent=v.message;item.message.classList.toggle("hide",!v.message);
+    item.warning.textContent=v.warning;item.warning.classList.toggle("hide",!v.warning);
+    item.summary.textContent="查看详情";
+    const actionKey=JSON.stringify([j.status,busy,j.retained_output]);
+    if(item.actionKey!==actionKey){
+      item.actions.replaceChildren();const action=(label,fn)=>{const button=document.createElement("button");button.type="button";button.className="btn-mini";button.textContent=label;button.onclick=fn;item.actions.append(button);return button;};
+      const reveal=path=>invoke("reveal_path",{path}).catch(setBatchProgressError);
+      if(["done","cleanup_pending"].includes(j.status)){
+        action("播放",()=>invoke("play_output",{path:j.output}).catch(setBatchProgressError));action("打开文件夹",()=>reveal(j.output));
+      }
+      if(["source_damaged","output_invalid","review_required","save_error"].includes(j.status)&&j.retained_output)action("查看生成文件",()=>reveal(j.retained_output));
+      if(["save_error","cleanup_pending"].includes(j.status))action(j.status==="cleanup_pending"?"重试清理":"重试保存",()=>retryBatchSaves(j.index)).disabled=busy;
+      item.actionKey=actionKey;
+    }
+    if(item.details.open)updateBatchDetails(item);
+    if(box.children[index]!==item.row)box.insertBefore(item.row,box.children[index]||null);
+  });
+  for(const [key,item] of batchRows)if(!keys.has(key)){item.row.remove();batchRows.delete(key);}
   $("batchSaveRetry").classList.toggle("hide",busy||!(counts.save_error||counts.cleanup_pending));
-  if(!busy){batchCancelling=false;$("batchCancel").disabled=false;$("batchNewQueue").disabled=!!(counts.save_error||counts.cleanup_pending);$("batchCancel").textContent="关闭";$("batchTitle").textContent="批量转码结果";$("batchRetry").classList.toggle("hide",!batchJobs.some(j=>["error","cancelled"].includes(j.status)));$("batchNewQueue").classList.remove("hide");$("batchStart").classList.toggle("hide",!batchJobs.some(j=>["pending"].includes(j.status)));$("batchStart").textContent="继续待处理项";$("batchStart").disabled=false;}
+  if(!busy){batchCancelling=false;$("batchCancel").disabled=false;$("batchNewQueue").disabled=!!(counts.save_error||counts.cleanup_pending);$("batchCancel").textContent="关闭";$("batchTitle").textContent="批量转码结果";$("batchRetry").classList.toggle("hide",!batchJobs.some(j=>["error","cancelled"].includes(j.status)));$("batchRetry").textContent=counts.error?"重试失败项":"继续未完成项";$("batchNewQueue").classList.remove("hide");$("batchStart").classList.toggle("hide",!batchJobs.some(j=>j.status==="pending"));$("batchStart").textContent="继续未完成项";$("batchStart").disabled=false;}
   for(const el of document.querySelectorAll("[data-batch-index]"))el.textContent=batchStatus(batchJobs.find(j=>j.index===Number(el.dataset.batchIndex))?.status||"pending");
 }
+function batchStageLabel(stage){return ({repairing:"正在修复时间轴",checking:"正在准备",saving:"正在保存视频",output_check:"正在检查文件",encoding:"正在转码",copying:"正在复制文件",returning:"正在保存视频",verifying:"正在检查保存结果",cleanup:"正在清理临时文件"})[stage]||"正在转码";}
+function updateBatchDetails(item){
+  const j=item.job,key=JSON.stringify([j.error,j.warnings,j.diagnostics,j.output,j.retained_output,j.repair_applied]);
+  if(item.detailKey===key)return;item.detailKey=key;item.body.replaceChildren();
+  const line=text=>{const p=document.createElement("p");p.textContent=text;item.body.append(p);};
+  for(const w of j.warnings||[])line(warningText(w));
+  if(j.repair_applied)line("已修复时间轴。");
+  if(j.timing_status==="repairable"&&batchSettings.repair_bframes===false)line("未启用时间轴修复。");
+  if(j.output_bytes>0){
+    const size=document.createElement("p");size.textContent=`成片：${fmtSize(j.output_bytes)}`;item.body.append(size);
+    // Read file size only when details are opened; never scan or decode media here.
+    item.sourceBytes??=invoke("output_size",{path:j.input}).catch(()=>null);
+    item.sourceBytes.then(bytes=>{if(Number.isFinite(bytes)&&bytes>=0)size.textContent=`原素材：${fmtSize(bytes)}　成片：${fmtSize(j.output_bytes)}`;});
+  }
+  const technical=document.createElement("details"),title=document.createElement("summary"),raw=document.createElement("pre");title.textContent="技术详情";raw.textContent=JSON.stringify({error:j.error,warnings:j.warnings,diagnostics:j.diagnostics},null,2);technical.append(title,raw);item.body.append(technical);
+  if(j.retained_output)line(`生成文件：${j.retained_output}`);
+  if(j.output)line(`输出位置：${j.output}`);
+}
+function setBatchProgressError(error){
+ $("batchJobError").textContent=error?userFacingError(error,"操作失败，请查看错误详情。"):"";
+ $("batchFailureDetails").classList.toggle("hide",!error);$("batchFailureRaw").textContent=error?String(error):"";
+}
+
 async function startBatch(retry=false){
   if(busy||mediaImporting||projectWorking||batchStarting||batchPlanning)return;batchStarting=true;$("batchSettings").inert=true;$("batchError").textContent="";
   try{
@@ -164,7 +206,7 @@ async function startBatch(retry=false){
     const indices=batchJobs.filter(j=>wanted.includes(j.status)).map(j=>j.index);
     if(indices.length){const checked=await invoke("plan_batch",{inputs:batchInputs(),settings:batchSettings,stamp:batchStamp()});for(const index of indices){const old=batchJobs.find(j=>j.index===index);const fresh=checked[index];Object.assign(old,fresh);}}
     if(batchJobs.some(j=>j.status==="error") || batchJobs.every(j=>j.status==="skipped"&&j.stage==="preflight_unsupported")){
-      showBatchProgress();$("batchJobError").textContent=batchJobs.some(j=>j.status==="error")?"部分素材未通过预检，未启动任务；可启用跳过不支持文件，其他错误仍须处理。":"全部素材均不支持，未启动空任务。";paintBatchQueue();updateProjectState();return;
+      showBatchProgress();$("batchJobError").textContent=batchJobs.some(j=>j.status==="error")?"部分视频无法处理，请查看对应文件的原因。":"所有视频均不支持处理，请更换文件或调整设置。";paintBatchQueue();updateProjectState();return;
     }
     const firstError=batchSettings.continue_on_error?-1:batchJobs.findIndex(j=>indices.includes(j.index)&&j.status==="error");
     const jobs=batchJobs.filter((j,i)=>indices.includes(j.index)&&["pending"].includes(j.status)&&(firstError<0||i<firstError)).map(projectClone);
@@ -173,30 +215,30 @@ async function startBatch(retry=false){
     const sources=projectClone(batchInputs()),settings=projectClone(batchSettings);
     clearInterval(batchTimer);batchTimer=setInterval(paintBatchQueue,500);
     try{const result=await invoke("start_batch",{inputs:sources,settings,jobs,allJobs:projectClone(batchJobs),taskId:agentTaskId||null});for(const job of result){const at=batchJobs.findIndex(j=>j.index===job.index);if(at>=0)batchJobs[at]=job;}}
-    catch(e){$("batchJobError").textContent=String(e);for(const j of batchJobs)if(j.status==="running"){j.status="error";j.error=String(e);}}
+    catch(e){setBatchProgressError(e);for(const j of batchJobs)if(j.status==="running"){j.status="error";j.error=String(e);}}
     finally{clearInterval(batchTimer);busy=false;batchCancelling=false;$("batchCancel").disabled=false;$("batchCancel").textContent="关闭";render();paintBatchQueue();updateProjectState();await flushRecovery();}
-  }catch(e){$(batchShowingProgress?"batchJobError":"batchError").textContent=String(e);}
+  }catch(e){batchShowingProgress?setBatchProgressError(e):$("batchError").textContent=String(e);}
   finally{batchStarting=false;$("batchSettings").inert=false;}
 }
 async function retryBatchSaves(index=null){
   if(busy||batchStarting||batchPlanning)return;
   const jobs=batchJobs.filter(j=>["save_error","cleanup_pending"].includes(j.status)&&(index===null||j.index===index));if(!jobs.length)return;
-  busy=true;batchSaving=true;$("batchJobError").textContent="";$("batchCancel").disabled=false;$("batchCancel").textContent="取消回传";render();paintBatchQueue();
+  busy=true;batchSaving=true;setBatchProgressError("");$("batchCancel").disabled=false;$("batchCancel").textContent="停止保存";render();paintBatchQueue();
   try{for(const job of jobs){
     try{const saved=await invoke("retry_batch_save",{inputs:batchInputs(),job:projectClone(job),settings:projectClone(batchSettings),allJobs:projectClone(batchJobs)});Object.assign(job,saved);}
-    catch(error){job.error=`保存未完成：${error}；保留的成片不会重新转码。`;}
+    catch(error){job.error=`保存失败：${error}`;}
     updateProjectState();await flushRecovery();
   }}finally{busy=false;batchSaving=false;batchOverall=batchQueueProgress();$("batchCancel").disabled=false;render();paintBatchQueue();updateProjectState();await flushRecovery();}
 }
 $("batchSaveRetry").onclick=()=>retryBatchSaves();
 listen("batch-progress",({payload:e})=>{if(!busy||appMode!=="transcode")return;const i=batchJobs.findIndex(j=>j.index===e.job.index);if(i>=0)batchJobs[i]=e.job;batchOverall=e.overall;paintBatchQueue();scheduleRecovery();});
-async function closeBatch(){if(batchSaving){$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止回传…";try{await invoke("cancel_merge");}catch(e){$("batchJobError").textContent=String(e);}return;}if(busy){if(batchCancelling)return;batchCancelling=true;$("batchCancel").disabled=true;$("batchCancel").textContent="正在取消…";try{await invoke("cancel_merge");}catch(e){$("batchJobError").textContent=String(e);batchCancelling=false;$("batchCancel").disabled=false;}return;}if(batchStarting||batchPlanning)return;$("batchDialog").close();if(typeof refreshAgentSources==="function")await refreshAgentSources();await syncPreviewVisible();updateProjectState();}
+async function closeBatch(){if(batchSaving){$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止保存…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);}return;}if(busy){if(batchCancelling)return;batchCancelling=true;$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);batchCancelling=false;$("batchCancel").disabled=false;}return;}if(batchStarting||batchPlanning)return;$("batchDialog").close();if(typeof refreshAgentSources==="function")await refreshAgentSources();await syncPreviewVisible();updateProjectState();}
 $("batchStart").onclick=()=>startBatch();$("batchRetry").onclick=()=>startBatch(true);$("batchCancel").onclick=$("batchClose").onclick=closeBatch;
 $("batchDialog").addEventListener("cancel",e=>{e.preventDefault();closeBatch();});$("batchDialog").addEventListener("close",()=>syncPreviewVisible());
 $("batchNewQueue").onclick=()=>{if(batchJobs.some(j=>["save_error","cleanup_pending"].includes(j.status)))return;agentTaskId="";batchJobs=[];batchKey="";openBatchDialog();updateProjectState();};
 function loadBatchPresets(){try{return JSON.parse(localStorage.getItem("openjoincut.batch-presets")||"[]").filter(p=>p&&typeof p.name==="string"&&p.settings).slice(0,30);}catch{return [];}}
 $("batchSavePreset").onclick=async()=>{
-  const pending=projectDialog("保存转码预设","填写名称。预设保存编码参数与任务规则，不保存素材、输出目录或执行状态。",[{id:"cancel",label:"取消"},{id:"save",label:"保存",primary:true}]);
+  const pending=projectDialog("保存转码预设","输入预设名称，保存当前转码参数。",[{id:"cancel",label:"取消"},{id:"save",label:"保存",primary:true}]);
   const input=document.createElement("input");input.id="batchPresetName";input.placeholder="例如：我的 H.265 均衡";input.maxLength=60;$("projectDialogText").after(input);input.focus();
   const result=await pending;const name=input.value.trim();input.remove();if(result!=="save"||!name)return;
   const settings=projectClone(batchSettings);settings.folder="";const list=loadBatchPresets().filter(p=>p.name!==name);list.unshift({name,settings});
@@ -233,17 +275,17 @@ function paintBatchTiming(){
   const unknown=reports.filter(r=>["unsupported","error"].includes(r.status)&&!r.anomaly).length;
   const loading=batchTimingLoading||!current||reports.length!==files.length;
   $("batchTimingPanel").dataset.state=repairable||unsafe?"repairable":unknown?"unsupported":"clear";
-  $("batchTimingStatus").textContent=loading?"正在检测…":repairable||unsafe?`${repairable} 个可无损修复${unsafe?` · ${unsafe} 个超出范围`:""}${unknown?` · ${unknown} 个未确认`:""}`:unknown?`${unknown} 个暂不支持判断或检测失败`:"抽检未发现已支持的异常";
+  $("batchTimingStatus").textContent=loading?"正在检测时间轴…":timingSummary(reports);
   $("batchRepairBframes").disabled=loading||!(repairable||unsafe);
   $("batchRepairBframes").checked=!!(repairable||unsafe)&&(batchSettings.repair_bframes??true);
   $("batchTimingRecheck").disabled=loading||busy;
   const chosen=batchSettings.repair_bframes!==false;
-  $("batchTimingHint").textContent=loading?"正在检查 B 帧显示顺序与时间戳，原片保持不变。":repairable||unsafe
-    ?chosen?"先无损修复已覆盖的 H.264 时间戳异常，再按所选方案转码。修复步骤不重编码；转码步骤仍会编码。预检明确不支持时，仅在启用“跳过预检不支持文件”后跳过；其他预检错误仍阻止提交。"
-      :"已取消修复：仍会按设置转码，但不保证恢复异常画面顺序或解决卡顿。此选择会随工程保存。"
-    :unknown?"未能确认不等于正常；目前只修复已验证的 H.264 异常，不会把正常 B 帧当成错误。":"正常 B 帧无需修复。当前抽检未发现已支持的时间戳异常。";
+  $("batchTimingHint").textContent=loading?"正在检查视频时间轴。":repairable||unsafe
+    ?chosen?"先修复时间轴，再按当前设置转码。"
+      :"已关闭时间轴修复，异常时间戳将保留。"
+    :unknown?"各文件的检测结果见详情。":"无需修复。";
   const box=$("batchTimingFiles");box.replaceChildren();
-  for(const report of reports){const li=document.createElement("li");li.textContent=`${report.path.split(/[\\/]/).pop()}：${report.status==="error"?`检测失败（${report.reason}）`:timingReasons[report.reason]||"暂不支持判断"}${report.head_boundary?"；已覆盖片头边界":""}`;box.append(li);}
+  for(const report of reports){const li=document.createElement("li");li.textContent=`${report.path.split(/[\\/]/).pop()}：${report.status==="error"?`检测失败（${report.reason}）`:timingReasons[report.reason]||"暂不支持检测"}`;box.append(li);}
 }
 $("batchRepairBframes").onchange=()=>{batchSettings.repair_bframes=$("batchRepairBframes").checked;invalidateBatch();paintBatchTiming();};
 $("batchTimingRecheck").onclick=()=>refreshBatchTiming(true);

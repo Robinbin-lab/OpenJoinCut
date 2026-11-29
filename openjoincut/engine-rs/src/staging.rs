@@ -27,6 +27,14 @@ impl Default for Execution {
     }
 }
 impl Execution {
+    /// Product entry points no longer offer staging. Historical records remain
+    /// readable so a completed output can still be saved without re-encoding.
+    pub fn validate_new_task(&self) -> Result<(), String> {
+        if self.enabled() {
+            return Err("SSD 中转暂不提供；未复制或处理素材。请明确选择直接处理后重试，原有成片和恢复记录保留。".into());
+        }
+        self.validate()
+    }
     pub fn enabled(&self) -> bool {
         self.mode == "ssd"
     }

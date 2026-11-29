@@ -107,3 +107,73 @@ fn multiple_pcm_inputs_can_encode_only_audio_with_explicit_permission(){
  let r=smart_merge("ffmpeg",&[flat.clone(),flat.clone()],out.to_str().unwrap(),&options,|_|{}).unwrap();let stats=r.diagnostics.unwrap();assert_eq!(stats["audio_encoded_files"],2);assert_eq!(stats["video_encoded"],false);
  let expected=packet_hashes(&flat,"0:v:0");assert_eq!(packet_hashes(out.to_str().unwrap(),"0:v:0"),[expected.clone(),expected].concat());assert_eq!(pictures(out.to_str().unwrap()).len(),240);decode(out.to_str().unwrap());std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn intermediate_chapter_probe_is_resolved_only_after_final_chapter_verification() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = dir("intermediate-chapter-recheck");
+    let (_, flat) = fixture(&d, "", "pcm_alaw", "mov");
+    let chapters = d.join("chapters.txt");
+    std::fs::write(&chapters, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=4000\ntitle=Test chapter\n").unwrap();
+    let source = d.join("with-chapter.mov");
+    let source = source.to_str().unwrap();
+    run(&["-v", "error", "-i", &flat, "-i", chapters.to_str().unwrap(), "-map", "0:v:0", "-map", "0:a:0",
+        "-map_chapters", "1", "-c", "copy", source]);
+    let probe = d.join("probe");
+    let mut options = opts();
+    options.ffprobe = Some(probe.to_string_lossy().into_owned());
+    options.repair_policy = RepairPolicy::Audio;
+    let inputs = [source.to_owned(), source.to_owned()];
+    let probe_script = |extra: &str, final_chapters: &str| {
+        std::fs::write(&probe, format!(r#"#!/bin/sh
+for last do :; done
+if [ "${{last##*/}}" = result.mp4 ] && [ "$3" = -show_chapters ]; then
+  {final_chapters}
+fi
+ffprobe "$@"
+status=$?
+if [ "${{last##*/}}" = timing_0.mp4 ]; then
+  printf '%s\n' '[mov @ test] Referenced QT chapter track not found' >&2
+  {extra}
+fi
+exit "$status"
+"#)).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    probe_script(":", ":");
+    let out = d.join("verified.mp4");
+    let result = smart_merge("ffmpeg", &inputs, out.to_str().unwrap(), &options, |_| {}).unwrap();
+    let report = &result.diagnostics.unwrap()["operation"];
+    assert_eq!(report["final_chapter_recheck"]["verified_chapters"], 2);
+    assert_eq!(report["recovered_stages"][0]["run"]["log"]["chapter_reference_error_lines"], 1);
+    assert_eq!(report["observed_error"], false);
+    assert!(openjoincut_engine::chapters::invalid_references(out.to_str().unwrap()).unwrap().is_empty());
+    decode(out.to_str().unwrap());
+
+    let out = d.join("save-conflict.mp4");
+    let mut conflict = false;
+    let pending = smart_merge("ffmpeg", &inputs, out.to_str().unwrap(), &options, |p| {
+        if p >= 0.99 && !conflict {
+            std::fs::write(&out, b"existing file").unwrap();
+            conflict = true;
+        }
+    }).unwrap_err();
+    let pending = pending.output_pending().expect("preserved completed file");
+    let saved = openjoincut_engine::retry_output_save("ffmpeg", pending["path"].as_str().unwrap(), &CancelToken::new()).unwrap();
+    assert_eq!(saved["diagnostics"]["operation"]["final_chapter_recheck"]["verified_chapters"], 2);
+    assert_eq!(std::fs::read(out).unwrap(), b"existing file");
+    decode(saved["output"].as_str().unwrap());
+
+    for (label, extra, final_chapters, error) in [
+        ("decode-error", "printf '%s\\n' '[h264 @ test] Error while decoding' >&2", ":", "观察到重要异常"),
+        ("missing-chapters", ":", "printf '%s\\n' '{\"chapters\":[]}'; exit 0", "成片章节复查失败"),
+    ] {
+        probe_script(extra, final_chapters);
+        let out = d.join(format!("{label}.mp4"));
+        let rejected = smart_merge("ffmpeg", &inputs, out.to_str().unwrap(), &options, |_| {}).unwrap_err();
+        assert!(rejected.to_string().contains(error), "{rejected}");
+        assert!(!out.exists());
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

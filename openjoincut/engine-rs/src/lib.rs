@@ -13,6 +13,9 @@ pub mod batch;
 pub mod control;
 pub mod diagnostics;
 pub mod output_check;
+pub mod chapters;
+mod names;
+mod save_recovery;
 pub mod staging;
 pub mod cancel;
 pub mod capture;
@@ -57,6 +60,8 @@ pub use split::{compute_parts, part_path, split_file, Part, SplitBy, SplitOption
 #[derive(Debug)]
 pub enum MergeError {
     Probe(probe::ProbeError),
+    InputCheck(diagnostics::InputFailure),
+    OutputPending {path:String,message:String},
     Spawn(String),
     Ffmpeg { stage: String, code: Option<i32>, stderr: String },
     Io(String),
@@ -71,6 +76,8 @@ impl std::fmt::Display for MergeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MergeError::Probe(e) => write!(f, "{e}"),
+            MergeError::OutputPending{path,message}=>write!(f,"{message}；成片已保留：{path}"),
+            MergeError::InputCheck(e) => write!(f,"{}：音轨 #{} 检查失败；阶段：{}；媒体位置：未知。请更换文件或选择其他音轨。\n{}",std::path::Path::new(&e.input).file_name().unwrap_or_default().to_string_lossy(),e.stream_index.map(|n|n.to_string()).unwrap_or_else(||"未知".into()),e.stage,e.detail),
             MergeError::Spawn(e) => write!(f, "进程启动失败: {e}"),
             MergeError::Ffmpeg { stage, code, stderr } => {
                 let code = match code {
@@ -91,6 +98,11 @@ impl std::fmt::Display for MergeError {
     }
 }
 
+impl MergeError {
+    pub fn output_pending(&self)->Option<serde_json::Value>{if let Self::OutputPending{path,message}=self{Some(serde_json::json!({"kind":"output_pending","path":path,"message":message}))}else{None}}
+    pub fn input_failure(&self)->Option<&diagnostics::InputFailure>{if let Self::InputCheck(f)=self{Some(f)}else{None}}
+    fn cleanup_context(self,note:String)->Self{match self{Self::InputCheck(mut f)=>{f.cleanup_warning=Some(note);Self::InputCheck(f)},other=>Self::Io(format!("{other}；{note}"))}}
+}
 impl std::error::Error for MergeError {}
 
 /// 取末尾约 `n` 字节，**按字符边界**截断。
@@ -142,6 +154,8 @@ pub struct MergeOptions {
     pub repair_bframes: bool,
     /// Never re-encode audio implicitly in a lossless export.
     pub repair_policy: RepairPolicy,
+    /// A retry publishes only to a new destination, never over a pre-existing file.
+    pub no_overwrite: bool,
     pub stage: Option<StageCallback>,
     pub mode: Mode,
     pub encode: EncodeOptions,
@@ -321,6 +335,9 @@ where
         return Err(MergeError::NoInputs);
     }
     output::protect_inputs(output, files.iter().map(String::as_str))?;
+    if options.no_overwrite && std::fs::symlink_metadata(output).is_ok() {
+        return Err(MergeError::Io("输出文件已存在，请更换文件名".into()));
+    }
     let started = std::time::Instant::now();
     stage(options,"preflight");
 
@@ -404,7 +421,8 @@ where
         match plan.strategy {
             Strategy::EncodeConcat => {
                 stage(options,"video_encode");
-                let args = command::build_encode_concat(&execution_plan, output, &options.encode);
+                let mut args = command::build_encode_concat(&execution_plan, output, &options.encode);
+                let metadata=work.join("chapters.ffmetadata")?;let count=chapters::metadata(ffmpeg,&inputs,command::normalize_speed(options.encode.speed),&metadata)?;chapters::attach(&mut args,execution_plan.inputs.len(),&metadata,count);
                 run_ffmpeg(ffmpeg, &args, "encode-concat", total, cancel.as_ref(), &mut progress)?;
                 transcoded.extend(files.iter().cloned());
             }
@@ -535,37 +553,47 @@ where
                     .join("\n");
                 std::fs::write(&list_file, list_body).map_err(|e| MergeError::Io(e.to_string()))?;
 
-                let args = command::build_concat_from_segments(output, &list_file.to_string_lossy());
+                let mut args = command::build_concat_from_segments(output, &list_file.to_string_lossy());
+                let final_path=args.pop().unwrap();container::push_movie_clock(&mut args,output,inputs.iter().any(|i|i.audio.is_some()).then_some(plan.target.audio.sample_rate));args.push(final_path);
+                let metadata=work.join("chapters.ffmetadata")?;let count=chapters::metadata(ffmpeg,&inputs,command::normalize_speed(options.encode.speed),&metadata)?;chapters::attach(&mut args,1,&metadata,count);
                 stage(options,"joining");
                 run_ffmpeg(ffmpeg, &args, "concat", total, cancel.as_ref(), &mut |p|progress(0.7+0.29*p))?;
             }
+        }
+        let expected=merge_expected(&inputs,&plan,executed_strategy,options,&diagnostics,&destination,total,files);
+        if let Err(error)=chapters::rebuild_if_needed(ffmpeg,&inputs,output,&work,options,&mut staged,&expected,files){
+            staged.accept_written_file(std::path::Path::new(output).file_name().unwrap().to_str().unwrap())?;
+            staged.retain()?;
+            if staged.directory().join("save-recovery.json").is_file(){return Err(MergeError::OutputPending{path:output.into(),message:format!("章节修复已完成，保存交接失败，可仅重试保存：{error}")});}
+            return Err(MergeError::Io(format!("视频处理已结束，但章节封装失败；成片未发布，暂存位置：{output}；{error}")));
         }
         Ok(transcoded)
     })();
 
     work.cleanup_notice();
 
-    let transcoded = match result{Ok(v)=>v,Err(e)=>{if let Err(cleanup)=staged.cleanup(){return Err(MergeError::Io(format!("{e}；临时文件待清理 {}：{cleanup}",staged.directory().display())))}return Err(e)}};
+    let transcoded = match result{Ok(v)=>v,Err(e)=>{if !staged.is_retained(){if let Err(cleanup)=staged.cleanup(){return Err(e.cleanup_context(format!("临时文件待清理 {}：{cleanup}",staged.directory().display())))}}return Err(e)}};
     if let Err(e)=compatibility::cancelled(cancel.as_ref()){let _=staged.cleanup();return Err(e)}
     stage(options,"finalize");
     staged.accept_written_file(std::path::Path::new(&staged_path).file_name().unwrap().to_str().ok_or_else(||MergeError::Io("暂存文件名无效".into()))?)?;
     staged.retain()?;
-    let mut expected=output_check::Expected::source(&inputs[0],&destination,total);
-    let audio_encoded=diagnostics.as_ref().is_some_and(|d|d["audio_encoded"].as_bool()==Some(true));
-    if executed_strategy!=Strategy::CopyConcat{expected.target(&plan.target,inputs.iter().any(|i|i.audio.is_some()));if executed_strategy==Strategy::Hybrid&&options.target_override.as_ref().is_none_or(|o|o.fps.is_none()){expected.fps=None;}}
-    else {
-       // Native/concat joins retain legal gaps: preceding clips occupy their
-       // AV span, not just the video duration. Do not incorrectly sum track durations.
-       let spans=inputs.iter().map(|i|{let v=i.timing.video.duration?;let a=i.audio_index.and_then(|n|i.timing.audio.get(&n)).and_then(|t|t.duration).unwrap_or(v);Some(v.max(a))}).collect::<Option<Vec<_>>>();
-       if let (Some(spans),Some(last))=(spans,inputs.last()){let before=spans[..spans.len()-1].iter().sum::<f64>();expected.video_duration=last.timing.video.duration.map(|d|before+d);expected.audio_duration=last.audio_index.and_then(|n|last.timing.audio.get(&n)).and_then(|t|t.duration).map(|d|before+d);}else{expected.video_duration=None;expected.audio_duration=None;}
-       if audio_encoded{expected.audio=Some(("aac".into(),2,48000));expected.audio_duration=Some(total);}}
-    expected.input_bytes=files.iter().filter_map(|p|std::fs::metadata(p).ok()).map(|m|m.len()).sum();
+    let expected=merge_expected(&inputs,&plan,executed_strategy,options,&diagnostics,&destination,total,files);
     let checked=output_check::inspect(&ffprobe,output,&expected).map_err(|e|MergeError::Io(format!("{e}；暂存成片已保留：{output}")))?;
     output_check::require(&checked.0,output)?;
+    if scope.has_intermediate_chapter_errors() {
+        // The staged output already passed the MP4 reference check (or rebuild)
+        // and its own metadata probe. Also verify that no chapters were lost.
+        let count = chapters::verify_after_intermediate_error(&ffprobe, &inputs, output)
+            .map_err(|e| MergeError::Io(format!("成片章节复查失败：{e}；暂存成片已保留：{output}")))?;
+        scope.resolve_intermediate_chapters(count);
+    }
     let mut report=scope.report();report.warnings.extend(checked.0.warnings.clone());report.basic_check=Some(checked.0);
     if report.needs_review(){return Err(MergeError::Io(format!("处理完成但观察到重要异常，未作为普通成功输出；成片保留：{output}；{}",serde_json::to_string(&report).unwrap_or_default())));}
-    let d=diagnostics.get_or_insert_with(||serde_json::json!({}));d["operation"]=serde_json::to_value(report).unwrap();
-    staged.commit()?;staged.release();
+    let d=diagnostics.get_or_insert_with(||serde_json::json!({}));d["operation"]=serde_json::to_value(&report).unwrap();
+    let name=std::path::Path::new(output).file_name().unwrap().to_str().unwrap();
+    staged.save_recovery(name,&expected,files,&report)?;
+    let saved = if options.no_overwrite { staged.commit_new() } else { staged.commit() };
+    saved.map_err(|e|MergeError::OutputPending{path:output.into(),message:format!("视频处理已完成，保存失败，可仅重试保存：{e}")})?;staged.release();
     if let Some(notice)=staged.cleanup_after_save(){diagnostics.as_mut().unwrap()["output_cleanup"]=serde_json::to_value(notice).unwrap();}
     on_progress(1.0);
 
@@ -614,4 +642,20 @@ mod tests {
         let r = smart_merge("ffmpeg", &[], "out.mp4", &MergeOptions::default(), |_| {});
         assert!(matches!(r, Err(MergeError::NoInputs)));
     }
+}
+
+pub fn retry_output_save(ffmpeg:&str,path:&str,cancel:&CancelToken)->Result<serde_json::Value,MergeError>{save_recovery::retry(ffmpeg,path,cancel)}
+
+fn merge_expected(inputs:&[MediaInfo],plan:&plan::Plan,executed_strategy:Strategy,options:&MergeOptions,diagnostics:&Option<serde_json::Value>,destination:&str,total:f64,files:&[String])->output_check::Expected {
+    let mut expected=output_check::Expected::source(&inputs[0],destination,total);
+    let audio_encoded=diagnostics.as_ref().is_some_and(|d|d["audio_encoded"].as_bool()==Some(true));
+    if executed_strategy!=Strategy::CopyConcat{expected.target(&plan.target,inputs.iter().any(|i|i.audio.is_some()));if executed_strategy==Strategy::Hybrid&&options.target_override.as_ref().is_none_or(|o|o.fps.is_none()){expected.fps=None;}}
+    else {
+       // Native/concat joins retain legal gaps: preceding clips occupy their
+       // AV span, not just the video duration. Do not incorrectly sum track durations.
+       let spans=inputs.iter().map(|i|{let v=i.timing.video.duration?;let a=i.audio_index.and_then(|n|i.timing.audio.get(&n)).and_then(|t|t.duration).unwrap_or(v);Some(v.max(a))}).collect::<Option<Vec<_>>>();
+       if let (Some(spans),Some(last))=(spans,inputs.last()){let before=spans[..spans.len()-1].iter().sum::<f64>();expected.video_duration=last.timing.video.duration.map(|d|before+d);expected.audio_duration=last.audio_index.and_then(|n|last.timing.audio.get(&n)).and_then(|t|t.duration).map(|d|before+d);}else{expected.video_duration=None;expected.audio_duration=None;}
+       if audio_encoded{expected.audio=Some(("aac".into(),2,48000));expected.audio_duration=Some(total);}}
+    expected.input_bytes=files.iter().filter_map(|p|std::fs::metadata(p).ok()).map(|m|m.len()).sum();
+    expected
 }

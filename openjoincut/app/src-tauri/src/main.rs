@@ -37,7 +37,7 @@ struct AppState {
     agent:agent::Control,
     preferences: Mutex<preferences::Preferences>,
     closing: std::sync::atomic::AtomicBool,
-    project_dirty: std::sync::atomic::AtomicBool,
+    workspace: Mutex<project::WorkspaceState>,
     project_guard: std::sync::atomic::AtomicBool,
     project_exit_confirmed: std::sync::atomic::AtomicBool,
     cancel: Mutex<Option<CancelToken>>,
@@ -182,6 +182,8 @@ struct MergeRequest {
     repair_bframes: bool,
     #[serde(default)]
     repair_policy: openjoincut_engine::RepairPolicy,
+    #[serde(default)]
+    retry_audio_compatibility: bool,
     paths: Vec<String>,
     output: String,
     mode: String,
@@ -432,12 +434,17 @@ async fn start_merge(
     let ffmpeg = ffmpeg_bin();
     let hardware = hardware_cached(&state, &ffmpeg, req.hw.as_deref());
 
+    let audio_retry = req.retry_audio_compatibility;
+    let mode = parse_mode(&req.mode);
+    let offer_audio_retry = !audio_retry && mode != plan::Mode::Encode
+        && (!req.repair_bframes || req.repair_policy == openjoincut_engine::RepairPolicy::Lossless);
     let opts = MergeOptions {
         sources: req.sources,
-        repair_bframes: req.repair_bframes,
-        repair_policy: req.repair_policy,
+        repair_bframes: audio_retry || req.repair_bframes,
+        repair_policy: if audio_retry { openjoincut_engine::RepairPolicy::Audio } else { req.repair_policy },
+        no_overwrite: audio_retry,
         stage:Some(openjoincut_engine::StageCallback::new({let app=app.clone();move |stage|{let _=app.emit("merge-stage",stage);}})),
-        mode: parse_mode(&req.mode),
+        mode: if audio_retry { plan::Mode::Copy } else { mode },
         encode: EncodeOptions {
             encoding_profile: req.encoding_profile.clone(),
             picture: req.picture.clone(),
@@ -499,7 +506,14 @@ async fn start_merge(
         }),
         Err(e) => {
             let _ = app.emit("merge-error", format!("{e}"));
-            Err(format!("{e}"))
+            if let openjoincut_engine::MergeError::Compatibility { kind, .. } = &e {
+                if offer_audio_retry && matches!(kind.as_str(), "audio_timing" | "audio_encoding_required") {
+                    return Err(serde_json::json!({
+                        "kind": "merge_audio_compatibility", "reason": kind, "message": e.to_string()
+                    }).to_string());
+                }
+            }
+            Err(e.input_failure().and_then(|failure|serde_json::to_string(failure).ok()).or_else(||e.output_pending().map(|v|v.to_string())).unwrap_or_else(||format!("{e}")))
         }
     }
 }
@@ -902,7 +916,7 @@ async fn cut_segments(
         }),
         Err(e) => {
             let _ = app.emit("cut-error", format!("{e}"));
-            Err(format!("{e}"))
+            Err(e.input_failure().and_then(|failure|serde_json::to_string(failure).ok()).or_else(||e.output_pending().map(|v|v.to_string())).unwrap_or_else(||format!("{e}")))
         }
     }
 }
@@ -1105,7 +1119,7 @@ async fn render_timeline(
         }),
         Err(e) => {
             let _ = app.emit("merge-error", format!("{e}"));
-            Err(format!("{e}"))
+            Err(e.input_failure().and_then(|failure|serde_json::to_string(failure).ok()).or_else(||e.output_pending().map(|v|v.to_string())).unwrap_or_else(||format!("{e}")))
         }
     }
 }
@@ -1228,6 +1242,7 @@ fn main() {
             plan_preview,
             timing_cmd::inspect_bframes,
             start_merge,
+            retry_output_save,
             cancel_merge,
             list_presets,
             save_preset,
@@ -1299,4 +1314,11 @@ fn main() {
                 }
             }
         });
+}
+
+#[tauri::command]
+async fn retry_output_save(app:AppHandle,state:State<'_,AppState>,path:String)->Result<serde_json::Value,String>{
+ let (token,_job)=state.begin_job()?;let ffmpeg=ffmpeg_bin();let retained=path.clone();
+ let result=tauri::async_runtime::spawn_blocking(move||openjoincut_engine::retry_output_save(&ffmpeg,&retained,&token)).await.map_err(|e|e.to_string())?;
+ match result{Ok(v)=>{let _=app.emit("merge-done",v["output"].clone());Ok(v)},Err(e)=>Err(serde_json::json!({"kind":"output_pending","path":path,"message":e.to_string(),"cancelled":matches!(&e,openjoincut_engine::MergeError::Cancelled)}).to_string())}
 }

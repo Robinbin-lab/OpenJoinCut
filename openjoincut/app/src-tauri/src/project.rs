@@ -208,14 +208,25 @@ pub async fn read_project(path: String) -> Result<Opened,String> {
 pub async fn save_project(path:String, project:Project) -> Result<Project,String> {
     tauri::async_runtime::spawn_blocking(move || write(Path::new(&path),project)).await.map_err(|e| e.to_string())?
 }
+/// The webview publishes editable state independently of job progress.
+#[derive(Default)]
+pub(crate) struct WorkspaceState {
+    pub revision: Option<u64>,
+    pub dirty: bool,
+    pub working: bool,
+}
+
 #[tauri::command]
-pub fn project_dirty(state:tauri::State<'_,crate::AppState>, dirty:bool) {
-    state.project_dirty.store(dirty,Ordering::SeqCst);
+pub fn project_dirty(state:tauri::State<'_,crate::AppState>, dirty:bool, working:bool, revision:u64) {
+    let mut workspace = state.workspace.lock().unwrap();
+    if workspace.revision.is_none_or(|previous| revision >= previous) {
+        *workspace = WorkspaceState { revision: Some(revision), dirty, working };
+    }
     state.project_guard.store(true,Ordering::SeqCst);
 }
+
 #[tauri::command]
 pub fn project_exit(app:tauri::AppHandle,state:tauri::State<'_,crate::AppState>) {
-    state.project_dirty.store(false,Ordering::SeqCst);
     state.project_exit_confirmed.store(true,Ordering::SeqCst); app.exit(0);
 }
 

@@ -1,3 +1,13 @@
+# OpenJoinCut 0.3.2 · Build24
+
+- **批量转码**的进度和结果页只保留一个滚动条。打开「输出与任务 → 同时处理」可选择 2、3 或 4 路，默认逐个处理。
+- **合并失败**时，明确的音轨兼容问题可从结果页点击「仅转码音频并重试」。沿用原任务的素材、音轨和输出位置，视频保持原样。若输出文件名已被占用，可返回设置改名。
+- 同步合入已验收的章节封装修复，以及 CLI 在前序任务完成后的工作区接管修复。
+
+- **Batch transcoding** uses a single scrollbar for progress and results. In **Output and Tasks**, choose to process 2, 3, or 4 files at once. Sequential processing is the default.
+- When a **join** fails for an eligible audio compatibility issue, select **Retry with audio transcoding** on the results screen. The retry uses the original inputs, audio selections, and output location, and copies the video stream. Choose a different output name if the original destination is occupied.
+- Includes fixes for chapter handling and CLI submission after a previous task has finished.
+
 # OpenJoinCut 0.3.1 · Build23 修订版
 
 - 移除误带入正式版的普通输出 APFS 白名单，恢复 NTFS 等文件系统的正常直接输出入口；仍检查目录权限、空间、同名保护和实际保存错误。

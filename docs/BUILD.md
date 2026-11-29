@@ -80,3 +80,7 @@ CLI="/Applications/OpenJoinCut.app/Contents/MacOS/openjoincut-cli"
 `check` does not write to media/output directories or test an encoder. Success means a metadata-only plan, not guaranteed runtime success. A successful submit/status response does not certify task success; inspect `state`, `result_code` and every `jobs[].status/error/warnings`. Explicit unsupported preflight skips use `skipped` with `stage: preflight_unsupported`; they are not completed media. `continue_on_error` governs runtime per-file failures, not preflight acceptance. `skip_unsupported` never skips operational errors. `source_damaged`, `output_invalid` and `review_required` outputs are withheld and cannot be promoted with save-only retry. All-unsupported plans return `PLAN_FAILED` without a task. Paths are explicit; no chooser is opened. Same request ID with identical parameters is idempotent. Use `--config-dir /absolute/isolated/config` only for a matching explicitly isolated App instance. No remote port or automatic App launch is provided.
 
 Since 0.3.1, ordinary direct output has no filesystem-name whitelist. Permissions, free space and actual exclusive-save capabilities still apply. Development tests remain APFS-only; SSD staging retains its previous restrictions. Live NTFS writes were not retested for this revision.
+
+### Batch concurrency
+
+Set `settings.parallel_jobs` to an integer from 1 to 4 in a CLI job file. Omitting the field keeps sequential execution. The setting caps concurrent files in one batch and applies the batch’s existing encoding settings to each file.

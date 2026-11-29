@@ -1,6 +1,6 @@
-//! Independent, sequential transcodes. No concatenate stage and no shared source baseline.
+//! Independent transcodes with a bounded queue. No concatenate stage and no shared source baseline.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::{Path,PathBuf}};
+use std::{collections::{HashMap, HashSet}, path::{Path,PathBuf}, sync::{mpsc, Mutex}};
 use crate::{probe::{self,MediaInfo,SourceOptions}, command::{self,EncodeOptions}, hw::Hardware, CancelToken, MergeError};
 
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
@@ -13,6 +13,9 @@ pub struct Settings {
     pub format:String, pub folder:String, pub collision:String, pub skip_target:bool, pub continue_on_error:bool,
     /// Opt-in: skip only a definite unsupported input, never operational errors.
     pub skip_unsupported:bool,
+    /// Number of files processed at once. One keeps the default serial behavior.
+    #[serde(skip_serializing_if = "serial_batch")]
+    pub parallel_jobs: usize,
     pub threads:Option<u32>, pub keyframe_interval:Option<u32>,
     /// None enables repair automatically only for detected, covered anomalies.
     pub repair_bframes:Option<bool>,
@@ -21,14 +24,20 @@ pub struct Settings {
     #[serde(default,skip_serializing,rename="verification")]
     pub legacy_verification:Option<String>,
 }
+fn serial_batch(count: &usize) -> bool { *count == 1 }
 impl Default for Settings {fn default()->Self{Self{
     preset:"balanced-hevc".into(),codec:"hevc".into(),hw:"auto".into(),rate_control:"quality".into(),quality:None,bitrate_kbps:None,
     width:None,height:None,fps:None,fit:"fit".into(),speed:1.,audio_mode:"auto".into(),audio_bitrate_kbps:192,sample_rate:None,channels:None,
-    format:"mp4".into(),folder:String::new(),collision:"rename".into(),skip_target:true,continue_on_error:true,skip_unsupported:false,threads:None,keyframe_interval:None,repair_bframes:None,execution:Default::default(),legacy_verification:None,
+    format:"mp4".into(),folder:String::new(),collision:"rename".into(),skip_target:true,continue_on_error:true,skip_unsupported:false,parallel_jobs:1,threads:None,keyframe_interval:None,repair_bframes:None,execution:Default::default(),legacy_verification:None,
 }}}
 impl Settings {
+    pub fn validate_new_task(&self)->Result<(),String>{
+        self.execution.validate_new_task()?;
+        self.validate()
+    }
     pub fn validate(&self)->Result<(),String>{
         self.execution.validate()?;
+        if !(1..=4).contains(&self.parallel_jobs) { return Err("并发数必须为 1 至 4".into()); }
         if !["balanced-hevc","h264","custom"].contains(&self.preset.as_str()) || !["h264","hevc"].contains(&self.codec.as_str()) || !["auto","cpu"].contains(&self.hw.as_str()) || !["quality","bitrate"].contains(&self.rate_control.as_str()) || !["fit","fill","stretch"].contains(&self.fit.as_str()) || !["auto","copy","aac","none"].contains(&self.audio_mode.as_str()) || !["mp4","mov","mkv"].contains(&self.format.as_str()) || !["rename","skip"].contains(&self.collision.as_str()) {return Err("转码设置包含不支持的选项".into());}
         if !self.speed.is_finite() || !(0.1..=100.).contains(&self.speed) || self.fps.is_some_and(|n|!n.is_finite() || !(1.0..=240.).contains(&n)) || self.width.is_some()!=self.height.is_some() || [self.width,self.height].iter().flatten().any(|n|!(2..=16384).contains(n) || n%2!=0) || self.quality.is_some_and(|q|q>51) || self.bitrate_kbps.is_some_and(|b|!(100..=1000000).contains(&b)) || !(16..=1536).contains(&self.audio_bitrate_kbps) || self.sample_rate.is_some_and(|r|![22050,32000,44100,48000,88200,96000].contains(&r)) || self.channels.is_some_and(|c|![1,2,6,8].contains(&c)) || self.threads.is_some_and(|t|!(1..=64).contains(&t)) || self.keyframe_interval.is_some_and(|n|!(1..=10000).contains(&n)) {return Err("转码数值超出支持范围".into());}
         if self.rate_control=="bitrate" && self.bitrate_kbps.is_none(){return Err("请填写目标视频码率".into());}
@@ -80,11 +89,11 @@ fn check_timing(report:&crate::bframes::TimingReport,s:&Settings)->Result<(),Str
 }
 fn available_name(path:&Path,used:&HashSet<PathBuf>)->PathBuf{
     let mut p=path.to_path_buf();let stem=path.file_stem().unwrap_or_default().to_string_lossy();let ext=path.extension().unwrap_or_default().to_string_lossy();let mut n=2;
-    while p.exists() || std::fs::symlink_metadata(&p).is_ok() || used.contains(&p) {p=path.with_file_name(format!("{stem} ({n}).{ext}"));n+=1;}
+    while p.exists() || std::fs::symlink_metadata(&p).is_ok() || used.contains(&p) {p=path.with_file_name(crate::names::fit(&stem,&format!(" ({n}).{ext}")));n+=1;}
     p
 }
 pub fn plan(ffprobe:&str,inputs:&[Input],s:&Settings,stamp:&str)->Result<Vec<Job>,String>{
-    s.validate()?;
+    s.validate_new_task()?;
     if inputs.is_empty() || inputs.len()>1000{return Err("请添加 1 至 1000 个视频".into());}
     if stamp.len()!=13 || stamp.as_bytes()[8]!=b'_' || !stamp.chars().enumerate().all(|(i,c)|i==8 || c.is_ascii_digit()){return Err("输出时间标记无效".into());}
     let mut used=HashSet::new();let mut jobs=Vec::new();
@@ -92,7 +101,7 @@ pub fn plan(ffprobe:&str,inputs:&[Input],s:&Settings,stamp:&str)->Result<Vec<Job
         input.source.validate()?;
         let path=Path::new(&input.path);if !path.is_absolute(){return Err("素材必须使用绝对路径".into());}
         let folder=if s.folder.is_empty(){path.parent().ok_or("素材目录无效")?.to_path_buf()}else{PathBuf::from(&s.folder)};
-        let name=format!("{}_{}_{stamp}.{}",path.file_stem().unwrap_or_default().to_string_lossy(),if s.codec=="hevc"{"H265"}else{"H264"},s.format);
+        let name=crate::names::fit(&path.file_stem().unwrap_or_default().to_string_lossy(),&format!("_{}_{stamp}.{}",if s.codec=="hevc"{"H265"}else{"H264"},s.format));
         let candidate=folder.join(name);
         let exists=candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() || used.contains(&candidate);
         let output=if s.collision=="rename"{available_name(&candidate,&used)}else{candidate};used.insert(output.clone());
@@ -134,6 +143,7 @@ pub fn validate_plan(jobs:&[Job])->Result<(),String>{
     Ok(())
 }
 pub fn execution_check(inputs:&[Input],settings:&Settings,jobs:&[Job])->Result<crate::staging::Budget,String>{
+    settings.execution.validate_new_task()?;
     let paths:Vec<_>=inputs.iter().filter(|i|Path::new(&i.path).is_file()).map(|i|i.path.clone()).collect();let outputs:Vec<_>=jobs.iter().filter(|j|j.status=="pending").map(|j|j.output.clone()).collect();
     let estimate=settings.bitrate_kbps.map(|rate|(jobs.iter().map(|j|j.duration/settings.speed).fold(0.,f64::max)*(rate+settings.audio_bitrate_kbps) as f64*125.) as u64);
     let mut budget=crate::staging::budget(&settings.execution,&paths,&outputs,estimate,true)?;
@@ -227,33 +237,115 @@ fn command_args(info:&MediaInfo,s:&Settings,hw:&Hardware,output:&str)->Result<Ve
 }
 pub fn run<F>(ffmpeg:&str,inputs:&[Input],settings:&Settings,hardware:&Hardware,mut jobs:Vec<Job>,cancel:&CancelToken,mut emit:F)->Result<Vec<Job>,String>
 where F:FnMut(Event){
-    settings.validate()?;
+    settings.validate_new_task()?;
     if inputs.is_empty() || inputs.len()>1000 || jobs.len()>inputs.len(){return Err("转码队列无效".into());}
     let mut indices=HashSet::new();let mut destinations=HashSet::new();
-    for j in &jobs {if j.index>=inputs.len() || inputs[j.index].path!=j.input || !indices.insert(j.index) || !Path::new(&j.output).is_absolute() || !destinations.insert(j.output.clone()) || !["pending"].contains(&j.status.as_str()) || !j.duration.is_finite() || j.duration<=0. {return Err("转码任务无效，请重新建立队列".into());}crate::output::protect_inputs(&j.output,inputs.iter().map(|i|i.path.as_str())).map_err(|e|e.to_string())?;}
+    for j in &jobs {if j.index>=inputs.len() || inputs[j.index].path!=j.input || !indices.insert(j.index) || !Path::new(&j.output).is_absolute() || !destinations.insert(PathBuf::from(&j.output)) || !["pending"].contains(&j.status.as_str()) || !j.duration.is_finite() || j.duration<=0. {return Err("转码任务无效，请重新建立队列".into());}crate::output::protect_inputs(&j.output,inputs.iter().map(|i|i.path.as_str())).map_err(|e|e.to_string())?;}
     // Check all destinations before the first expensive encode, and again per job.
     let mut checked=HashSet::new();
     for j in &jobs {if checked.insert(Path::new(&j.output).parent()){crate::output::preflight(&j.output).map_err(|e|format!("输出目录 {}：{e}",Path::new(&j.output).parent().unwrap().display()))?;}}
     execution_check(inputs,settings,&jobs)?;
-    let total:f64=jobs.iter().map(|j|j.duration).sum();let mut finished=0.;
-    for j in &mut jobs {
-        if cancel.is_cancelled(){break;}
+    let workers = settings.parallel_jobs.min(jobs.len());
+    if workers == 0 { return Ok(jobs); }
 
+    let mut progress = HashMap::new();
+    let total: f64 = jobs.iter().map(|job| job.duration).sum();
+    let mut processed = 0.;
+    let mut report = |job: Job| {
+        let fraction = match job.status.as_str() {
+            "running" | "cancelled" => job.progress.clamp(0., 99.) / 100.,
+            _ => 1.,
+        };
+        let amount = job.duration * fraction;
+        let last: &mut f64 = progress.entry(job.index).or_default();
+        processed += (amount - *last).max(0.);
+        *last = last.max(amount);
+        // Journaling and GUI events stay on the caller's thread.
+        let overall = if progress.len() == indices.len() && processed >= total * (1. - 1e-12) {
+            100.
+        } else {
+            (processed / total * 100.).clamp(0., 99.99)
+        };
+        emit(Event { job, overall });
+    };
+    let context = BatchRun { ffmpeg, inputs, settings, hardware, cancel, destinations: Mutex::new(destinations) };
+    if workers == 1 {
+        for job in &mut jobs {
+            if cancel.is_cancelled() { break; }
+            context.process(job, |j| report(j.clone()));
+            report(job.clone());
+            if stops_queue(job, settings) { break; }
+        }
+    } else {
+        let queue = Mutex::new((jobs.iter_mut(), false));
+        let (sender, receiver) = mpsc::sync_channel(workers * 4);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let sender = sender.clone();
+                let queue = &queue;
+                let context = &context;
+                scope.spawn(move || loop {
+                    let job = {
+                        let mut state = queue.lock().unwrap();
+                        if state.1 || context.cancel.is_cancelled() { break; }
+                        state.0.next()
+                    };
+                    let Some(job) = job else { break };
+                    context.process(job, |j| { let _ = sender.send(j.clone()); });
+                    if stops_queue(job, context.settings) {
+                        queue.lock().unwrap().1 = true;
+                    }
+                    let _ = sender.send(job.clone());
+                });
+            }
+            drop(sender);
+            for job in receiver { report(job); }
+        });
+    }
+    Ok(jobs)
+}
+
+fn stops_queue(job: &Job, settings: &Settings) -> bool {
+    job.status == "cancelled" || (!settings.continue_on_error
+        && matches!(job.status.as_str(), "error" | "save_error" | "source_damaged" | "output_invalid" | "review_required"))
+}
+
+struct BatchRun<'a> {
+    ffmpeg: &'a str,
+    inputs: &'a [Input],
+    settings: &'a Settings,
+    hardware: &'a Hardware,
+    cancel: &'a CancelToken,
+    destinations: Mutex<HashSet<PathBuf>>,
+}
+
+impl BatchRun<'_> {
+    fn process(&self, j: &mut Job, mut emit: impl FnMut(&Job)) {
+        let Self { ffmpeg, inputs, settings, hardware, cancel, destinations } = self;
+        let cancel = *cancel;
         let scope=crate::diagnostics::Scope::new(vec![j.input.clone()]);
-        j.status="running".into();j.error.clear();j.warnings.clear();j.diagnostics=None;j.progress=0.;j.repair_applied=false;j.stage="checking".into();emit(Event{job:j.clone(),overall:finished/total*100.});
+        let job_started=std::time::Instant::now();let mut repair_started=None;let mut processing_started=None;
+        j.timings_ms.clear();
+        j.status="running".into();j.error.clear();j.warnings.clear();j.diagnostics=None;j.progress=0.;j.repair_applied=false;j.stage="checking".into();emit(j);
         let mut direct_stage=None;
         let result=(||->Result<u64,MergeError>{
             let (mut info,input_probe)=probe::probe_with_diagnostics(&probe::ffprobe_from_ffmpeg(ffmpeg),&j.input).map_err(MergeError::Probe)?;
-            let mut repair_probe=None;
+            j.diagnostics=Some(crate::diagnostics::TranscodeDiagnostics{input_probe:input_probe.clone(),source_container_frames:info.container_video_frames,process_input_origin:"unknown".into(),source_integrity:"unknown".into(),frame_count_comparison:"not_checked".into(),execution_result:"in_progress".into(),save_result:"not_attempted".into(),..Default::default()});
+            let mut repair_probe=None;let mut timing_repair=None;
             inputs[j.index].source.apply(&mut info).map_err(io)?;
             let original_info=info.clone();let source_container_frames=info.container_video_frames;
-            let used:HashSet<PathBuf>=destinations.iter().map(PathBuf::from).filter(|p|p!=Path::new(&j.output)).collect();
-            if std::fs::symlink_metadata(&j.output).is_ok(){if settings.collision=="skip"{return Err(io("同名输出已存在"));}j.output=available_name(Path::new(&j.output),&used).to_string_lossy().into_owned();destinations.insert(j.output.clone());}
+            if std::fs::symlink_metadata(&j.output).is_ok() {
+                if settings.collision == "skip" { return Err(io("同名输出已存在")); }
+                let mut reserved = destinations.lock().unwrap();
+                let next = available_name(Path::new(&j.output), &reserved);
+                j.output = next.to_string_lossy().into_owned();
+                reserved.insert(next);
+            }
             crate::output::protect_inputs(&j.output,inputs.iter().map(|i|i.path.as_str()))?;
             crate::output::preflight(&j.output)?;
             let final_output=j.output.clone();
             let mut transit=if settings.execution.enabled(){
-                Some(crate::staging::Task::prepare(&settings.execution,&[j.input.clone()],&final_output,cancel,|p|{j.stage=p.stage.clone();j.transfer_recovery=p.recovery.clone();j.transfer=Some(p);emit(Event{job:j.clone(),overall:finished/total*100.});})?)
+                Some(crate::staging::Task::prepare(&settings.execution,&[j.input.clone()],&final_output,cancel,|p|{j.stage=p.stage.clone();j.transfer_recovery=p.recovery.clone();j.transfer=Some(p);emit(j);})?)
             }else{None};
             if let Some(t)=transit.as_ref(){info=probe::probe(&probe::ffprobe_from_ffmpeg(ffmpeg),&t.record.copies[0]).map_err(MergeError::Probe)?;inputs[j.index].source.apply(&mut info).map_err(io)?;}
             direct_stage=if transit.is_none(){Some(crate::output::StagedOutput::new(&j.output)?)}else{None};
@@ -267,14 +359,16 @@ where F:FnMut(Event){
             // Validate output settings before performing a potentially expensive repair.
             command_args(&info,settings,hardware,&processing_path).map_err(io)?;
             if needs_repair {
-                j.stage="repairing".into();emit(Event{job:j.clone(),overall:finished/total*100.});
+                repair_started=Some(std::time::Instant::now());j.stage="repairing".into();emit(j);
                 let fixed=processing_dir.join("timing.mov").to_string_lossy().into_owned();
                 if let Some(t)=transit.as_mut(){t.local_output(&fixed)?;t.local_output(&processing_dir.join("compatible-video.mp4").to_string_lossy())?;}else if let Some(stage)=stage.as_mut(){stage.register_file("timing.mov")?;stage.register_file("compatible-video.mp4")?;}
                 let mut source=info.clone();if settings.audio_mode=="none"{source.audio=None;source.audio_index=None;}
                 let options=crate::MergeOptions{mode:crate::Mode::Copy,repair_bframes:true,repair_policy:crate::RepairPolicy::Lossless,cancel:Some(cancel.clone()),..Default::default()};
                 let diagnostics=crate::compatibility::repair(ffmpeg,&source,&fixed,&processing_dir,&options,|p|{
-                    j.progress=(repair_share*p*100.).clamp(0.,99.);emit(Event{job:j.clone(),overall:(finished+j.duration*repair_share*p)/total*100.});
+                    j.progress=(repair_share*p*100.).clamp(0.,99.);emit(j);
                 })?;
+                timing_repair=Some(diagnostics.clone());j.diagnostics.as_mut().unwrap().timing_repair=timing_repair.clone();
+                j.timings_ms.insert("repair".into(),repair_started.take().unwrap().elapsed().as_millis() as u64);
                 if diagnostics["repaired_timestamp_files"].as_u64()!=Some(1) || diagnostics["requires_encoding"].as_bool()==Some(true){return Err(io("修复结果未通过无损检查，未开始转码"));}
                 if let Some(stage)=stage.as_mut(){stage.accept_written_file("timing.mov")?;stage.accept_written_file("compatible-video.mp4")?;}
                 let picture=info.picture_override.clone();
@@ -285,17 +379,21 @@ where F:FnMut(Event){
                 info.picture_override=picture;j.repair_applied=true;
             }
             let expected=expected_output(&original_info,&info,settings,&processing_path,hardware)?;
-            let encode_started=std::time::Instant::now();j.stage="encoding".into();emit(Event{job:j.clone(),overall:(finished+j.duration*repair_share)/total*100.});
+            let encode_started=std::time::Instant::now();processing_started=Some(encode_started);j.stage="encoding".into();emit(j);
             let a=command_args(&info,settings,hardware,&processing_path).map_err(io)?;
+            j.diagnostics.as_mut().unwrap().process_input_origin=if needs_repair{"intermediate"}else{"original"}.into();
             let process=crate::run_ffmpeg_diagnostics(ffmpeg,&a,"独立转码",info.duration/settings.speed,Some(cancel),|p|{
                 let fraction=repair_share+(1.-repair_share)*p.clamp(0.,1.);
                 let elapsed=encode_started.elapsed();let media_total=info.duration/settings.speed;let done=media_total*p;let rate=done/elapsed.as_secs_f64().max(0.001);j.transfer=Some(crate::staging::Progress{stage:"encoding".into(),percent:p*100.,done,total:media_total,rate,remaining_seconds:if rate>0.{Some((media_total-done)/rate)}else{None},elapsed_ms:elapsed.as_millis() as u64,unit:"media_seconds".into(),recovery:j.transfer_recovery.clone()});
-                j.progress=(fraction*100.).clamp(0.,99.);emit(Event{job:j.clone(),overall:(finished+j.duration*fraction)/total*100.});
+                j.progress=(fraction*100.).clamp(0.,99.);emit(j);
             })?;
             j.diagnostics=Some(crate::diagnostics::TranscodeDiagnostics::started(process,source_container_frames));
             j.diagnostics.as_mut().unwrap().process_input_origin=if needs_repair{"intermediate"}else{"original"}.into();
+            j.diagnostics.as_mut().unwrap().timing_repair=timing_repair;
             j.diagnostics.as_mut().unwrap().input_probe=input_probe;
             j.diagnostics.as_mut().unwrap().repair_probe=repair_probe;
+            j.diagnostics.as_mut().unwrap().observed_stage_error=scope.report().observed_error;
+            j.diagnostics.as_mut().unwrap().last_critical_stage=scope.report().last_critical_stage;
             j.diagnostics.as_mut().unwrap().stages=scope.report().runs;
             j.warnings=j.diagnostics.as_ref().unwrap().warnings();
             if cancel.is_cancelled(){return Err(MergeError::Cancelled);}
@@ -304,30 +402,31 @@ where F:FnMut(Event){
             j.timings_ms.insert("processing".into(),encode_started.elapsed().as_millis() as u64);
             if let Some(stage)=stage.as_mut(){
                 stage.retain()?;j.retained_output=processing_path;
-                finish_direct(ffmpeg,j,&expected,cancel,stage,|job|emit(Event{job:job.clone(),overall:(finished+job.duration*0.99)/total*100.}))
+                finish_direct(ffmpeg,j,&expected,cancel,stage,|job|emit(job))
             }else{
                 // SSD execution remains frozen for this delivery.
-                validate_output(ffmpeg,j,&expected,&processing_path,|job|emit(Event{job:job.clone(),overall:finished/total*100.}))?;
+                validate_output(ffmpeg,j,&expected,&processing_path,|job|emit(job))?;
                 if quarantine_status(j).is_some(){return Err(io("成片需隔离复核，SSD 流程本轮未验收，未提交成片"));}
                 j.stage="saving".into();j.progress=99.;j.retained_output=processing_path.clone();
                 let t=transit.as_mut().unwrap();
                 t.ready(&[processing_path],&j.output)?;j.transfer_recovery=t.record_path();
-                match t.publish(ffmpeg,cancel,|p|{j.stage=p.stage.clone();j.transfer=Some(p);emit(Event{job:j.clone(),overall:(finished+j.duration*0.99)/total*100.});}){
+                match t.publish(ffmpeg,cancel,|p|{j.stage=p.stage.clone();j.transfer=Some(p);emit(j);}){
                     Ok(result)=>{j.output=result.outputs[0].clone();j.timings_ms=result.timings_ms;j.transfer_recovery=result.recovery;j.retained_output.clear();if result.cleanup_pending{j.stage="cleanup_pending".into();}else{j.transfer=None;}Ok(bytes)},Err(e)=>Err(e)
                 }
             }
 
         })();
+        if let Err(e)=&result{if let Some(f)=e.input_failure(){j.diagnostics.get_or_insert_with(Default::default).input_failure=Some(f.clone());}}
         match result {Ok(bytes)=>{j.status=if ["cleanup_pending","source_damaged","output_invalid","review_required"].contains(&j.stage.as_str()){j.stage.as_str()}else{"done"}.into();j.output_bytes=bytes;j.progress=100.;if j.status=="done"{j.stage="done".into();}},Err(MergeError::Cancelled)=>{j.status=if j.retained_output.is_empty(){"cancelled"}else{"save_error"}.into();j.error=if j.status=="save_error"{"回传已停止，SSD 成片已保留，可仅重试回传保存"}else{"已取消，可从本文件开头重试"}.into();},Err(e)=>{j.status=if !j.retained_output.is_empty(){"save_error"}else if settings.collision=="skip" && e.to_string().contains("同名输出已存在"){"skipped"}else{"error"}.into();j.error=e.to_string();}}
+        if let Some(start)=repair_started{j.timings_ms.insert("repair".into(),start.elapsed().as_millis() as u64);}
+        if let Some(start)=processing_started{j.timings_ms.entry("processing".into()).or_insert(start.elapsed().as_millis() as u64);}
+        j.timings_ms.insert("total".into(),job_started.elapsed().as_millis() as u64);
+        let d=j.diagnostics.get_or_insert_with(Default::default);d.stages=scope.report().runs;
+        if ["error","cancelled"].contains(&j.status.as_str()) {d.failure_stage=Some(d.input_failure.as_ref().map(|f|f.stage.clone()).unwrap_or_else(||j.stage.clone()));d.failure_detail=Some(j.error.clone());d.execution_result=if j.status=="cancelled"{"cancelled"}else{"failed"}.into();}
         if let Some(d)=j.diagnostics.as_mut(){d.save_result=match j.status.as_str(){"done"|"cleanup_pending"=>"saved","save_error"=>"pending",_=>"withheld"}.into();}
         if let Some(stage)=direct_stage.as_ref(){if !stage.is_retained()&&["error","cancelled"].contains(&j.status.as_str()){if let Err(e)=stage.cleanup(){j.error.push_str(&format!("；临时文件待清理 {}：{e}",stage.directory().display()));}}}
         if !j.transfer_recovery.is_empty()&&!Path::new(&j.transfer_recovery).exists(){j.transfer_recovery.clear();}
-        let cancelled=j.status=="cancelled";
-        if !cancelled{finished+=j.duration;}
-        emit(Event{job:j.clone(),overall:(finished+if cancelled{j.duration*j.progress/100.}else{0.})/total*100.});
-        if ["cancelled"].contains(&j.status.as_str()) || (["error","save_error","source_damaged","output_invalid","review_required"].contains(&j.status.as_str()) && !settings.continue_on_error){break;}
     }
-    Ok(jobs)
 }
 
 /// Abnormal artifacts stay inside their owned export directory, never at the final filename.
@@ -374,6 +473,7 @@ fn finish_direct(ffmpeg:&str,j:&mut Job,e:&crate::output_check::Expected,cancel:
 pub fn retry_save(job:Job,inputs:&[Input])->Result<Job,String>{retry_save_with("ffmpeg",job,inputs)}
 pub fn retry_save_with(ffmpeg:&str,job:Job,inputs:&[Input])->Result<Job,String>{retry_save_controlled(ffmpeg,job,inputs,&CancelToken::new(),|_|{})}
 pub fn retry_save_controlled(ffmpeg:&str,mut job:Job,inputs:&[Input],cancel:&CancelToken,mut emit:impl FnMut(&Job))->Result<Job,String>{
+    if job.status=="done"&&job.retained_output.is_empty(){return Ok(job);}
     if job.diagnostics.as_ref().is_some_and(|d|!d.basic_checks_passed||d.source_damaged()||d.needs_review()){return Err("成片未通过校验或需隔离复核，不能通过仅重试保存提交".into());}
     if !job.transfer_recovery.is_empty()&&["save_error","cleanup_pending"].contains(&job.status.as_str()){
         if job.index>=inputs.len()||inputs[job.index].path!=job.input{return Err("任务素材身份不符".into());}
@@ -392,9 +492,10 @@ pub fn retry_save_controlled(ffmpeg:&str,mut job:Job,inputs:&[Input],cancel:&Can
     let mut stage=crate::output::StagedOutput::resume(&job.retained_output,&job.output).map_err(|e|e.to_string())?;
     let output=available_name(Path::new(&job.output),&HashSet::new()).to_string_lossy().into_owned();
     crate::output::protect_inputs(&output,inputs.iter().map(|i|i.path.as_str())).map_err(|e|e.to_string())?;
-    stage.set_destination(&output);
+    crate::output::read_only_preflight(&output).map_err(|e|e.to_string())?;
+
     let bytes=std::fs::metadata(stage.path()).map_err(|e|e.to_string())?.len();
-    match stage.commit_new(){
+    match stage.commit_new_to(&output){
         Ok(())=>{job.output=output;job.output_bytes=bytes;job.status="done".into();job.stage="done".into();job.progress=100.;job.error.clear();stage.release();if let Some(notice)=stage.cleanup_after_save(){job.status="cleanup_pending".into();job.stage="cleanup_pending".into();job.error=notice.message;}else{job.retained_output.clear();}},
         Err(e)=>{job.error=format!("{e}；成片仍保留，可再次仅重试保存");}
     }

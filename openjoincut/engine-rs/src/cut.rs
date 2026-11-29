@@ -375,7 +375,8 @@ fn cut_segments_impl(
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(&list, body).map_err(|e| MergeError::Io(e.to_string()))?;
-        let args = build_concat(output, &list.to_string_lossy());
+        let mut args = build_concat(output, &list.to_string_lossy());
+        let last=args.pop().unwrap();crate::container::push_movie_clock(&mut args,output,info.audio.as_ref().map(|a|a.sample_rate));args.push(last);
         run(ffmpeg, &args, "cut(concat)", total, opts.cancel.as_ref(), &mut on_progress)
     })();
 

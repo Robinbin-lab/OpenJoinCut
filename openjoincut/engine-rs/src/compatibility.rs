@@ -13,12 +13,17 @@ pub(crate) fn eligible(error:&MergeError)->bool{
 }
 fn incompatible(kind:&str,message:impl Into<String>)->MergeError{MergeError::Compatibility{kind:kind.into(),message:message.into()}}
 
-fn validate_audio(ffmpeg:&str,input:&MediaInfo,opts:&MergeOptions)->Result<(),MergeError>{
+pub(crate) fn validate_audio(ffmpeg:&str,input:&MediaInfo,opts:&MergeOptions)->Result<(),MergeError>{
     if input.audio.is_none(){return Ok(());}
     crate::stage(opts,"audio_check");
     let args=vec!["-v".into(),"error".into(),"-xerror".into(),"-err_detect".into(),"explode".into(),"-i".into(),input.file.clone(),
         "-map".into(),format!("0:{}",input.audio_spec()),"-c:a".into(),"pcm_f32le".into(),"-f".into(),"null".into(),"-".into()];
-    crate::run_ffmpeg(ffmpeg,&args,"音轨完整解码检查",input.duration,opts.cancel.as_ref(),|_|{})
+    match crate::run_ffmpeg(ffmpeg,&args,"音轨完整解码检查",input.duration,opts.cancel.as_ref(),|_|{}) {
+        Err(MergeError::Ffmpeg{code,stderr,..})=>Err(MergeError::InputCheck(crate::diagnostics::InputFailure{
+            kind:"input_check".into(),input:input.file.clone(),stream_kind:"audio".into(),stream_index:input.audio_index,
+            stage:"audio_check".into(),media_time_seconds:None,exit_code:code,detail:crate::tail(&stderr,3000),cleanup_warning:None,
+        })),other=>other,
+    }
 }
 
 /// Reuse the video-only repairer and copy the independent original audio clock.
@@ -57,6 +62,9 @@ pub(crate) fn repair<F:FnMut(f64)>(ffmpeg:&str,input:&MediaInfo,out:&str,work:&P
         "-c:v".into(),"copy".into(),"-af".into(),"aresample=48000:async=1:min_hard_comp=0.000001:first_pts=0".into()]);
     args.extend(crate::command::audio_encode_args(&opts.encode));
     crate::container::push_muxer(&mut args,out);
+    // Match the existing audio mux clock policy. An automatic LCM of the
+    // track clocks can overflow a signed 32-bit QT chapter sample duration.
+    crate::container::push_movie_clock(&mut args, out, Some(48000));
     args.extend(["-avoid_negative_ts".into(),"disabled".into(),out.into()]);
     crate::stage(opts,"audio_encode");
     crate::run_ffmpeg(ffmpeg,&args,"音频兼容编码（视频原样保留）",input.duration,opts.cancel.as_ref(),|p|progress(0.45+0.55*p))?;
@@ -86,6 +94,7 @@ pub(crate) fn normalize_audio<F:FnMut(f64)>(ffmpeg:&str,input:&MediaInfo,out:&st
     input.map_audio(&mut args,0);
     args.extend(["-map_metadata".into(),"0".into(),"-map_chapters".into(),"0".into(),"-c:v".into(),"copy".into(),"-af".into(),"aresample=48000:async=1:min_hard_comp=0.000001:first_pts=0".into()]);
     args.extend(crate::command::audio_encode_args(&opts.encode));crate::container::push_muxer(&mut args,out);
+    crate::container::push_movie_clock(&mut args, out, Some(48000));
     args.extend(["-avoid_negative_ts".into(),"disabled".into(),out.into()]);
     crate::run_ffmpeg(ffmpeg,&args,"拼接音频兼容编码（视频原样保留）",input.duration,opts.cancel.as_ref(),&mut progress)
 }

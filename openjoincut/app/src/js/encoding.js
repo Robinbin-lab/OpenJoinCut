@@ -51,7 +51,7 @@ function paintProcessingPlan(plan){
   const audioOnly=plan.files.filter(f=>f.action==="remux").length;
   const copied=plan.files.length-count;
   const label=plan.strategy==="encode-concat"?`本次将重新编码全部 ${files.length} 个视频`
-    :plan.strategy==="smart-cut"?"精确高速 · 验证后执行"
+    :plan.strategy==="smart-cut"?"精确高速截取"
     :count?`视频原样保留 ${copied} 个 · 重新编码 ${count} 个`
     :audioOnly||plan.audio_compatibility?"视频原样保留 · 音频兼容处理":"原样合并，无需重新编码";
   $("processingSummary").textContent=label;$("processingSummary").dataset.copy=String(count===0&&plan.strategy!=="encode-concat");

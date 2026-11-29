@@ -2,6 +2,7 @@
 let projectPath = "", projectBaseline = "", projectNeedsSave = false, projectWorking = false;
 let projectInitialized = false, projectDirtyPublished = null, projectDialogResolve = null;
 let defaultProject = null;
+let projectRevision = 0, projectPublishedSnapshot = "";
 const projectFilters = [{name:"OpenJoinCut 工程",extensions:["obcut"]}];
 const videoFilters = [{name:"视频",extensions:["mp4","mov","mkv","avi","webm","flv","ts","m4v","wmv"]}];
 const projectClone = v => JSON.parse(JSON.stringify(v));
@@ -32,18 +33,50 @@ function projectFingerprint(value=projectSnapshot()) {
   delete snapshot.selected;
   return JSON.stringify(snapshot);
 }
-function isProjectDirty() { return projectInitialized && (projectNeedsSave || projectFingerprint() !== projectBaseline); }
+function projectEditFingerprint(value=projectSnapshot()) {
+  const snapshot=projectClone(value);
+  // Queue status and diagnostics are persisted separately from user edits.
+  delete snapshot.batch.jobs;
+  delete snapshot.batch.key;
+  // Navigating an empty window is not an edit. Settings changes still count.
+  if (!snapshot.files.length) delete snapshot.mode;
+  return projectFingerprint(snapshot);
+}
+function isProjectDirty(fingerprint=projectEditFingerprint()) {
+  return projectInitialized && (projectNeedsSave || fingerprint !== projectBaseline);
+}
+function hasPendingProjectOperation() {
+  return projectWorking || mediaImporting > 0 || preferencesSaving;
+}
+function workspaceSnapshot(fingerprint=projectEditFingerprint()) {
+  return JSON.stringify([projectPath, fingerprint, projectNeedsSave, hasPendingProjectOperation()]);
+}
+function mayAdoptAgentWorkspace(task) {
+  if(!projectInitialized || hasPendingProjectOperation()) return false;
+  const fingerprint=projectEditFingerprint();
+  return !isProjectDirty(fingerprint) ||
+    (task.replace_revision === projectRevision && workspaceSnapshot(fingerprint) === projectPublishedSnapshot);
+}
 function updateProjectState() {
   if (!projectInitialized) return;
   historyCommit();paintPicture();paintHistory();
-  const dirty=isProjectDirty();
+  const fingerprint=projectEditFingerprint();
+  const dirty=isProjectDirty(fingerprint);
   const label=projectPath ? projectPath.split(/[\\/]/).pop() : "未命名工程";
   $("projectName").textContent = `${label}${dirty ? " · 未保存" : projectPath ? " · 已保存" : ""}`;
   $("projectName").title = projectPath || "工程仅保存编辑信息，不复制源视频";
   for (const id of ["projectNew","projectOpen","projectSave","projectSaveAs","projectRecent"]) $(id).disabled=busy || projectWorking || mediaImporting > 0;
-  const guarded=dirty || projectWorking;
-  if (projectDirtyPublished !== guarded) {
-    projectDirtyPublished=guarded; invoke("project_dirty", {dirty:guarded}).catch(() => { projectDirtyPublished=null; });
+  const snapshot=workspaceSnapshot(fingerprint);
+  if (projectDirtyPublished !== snapshot) {
+    if (projectPublishedSnapshot !== snapshot) {
+      projectRevision++;
+      projectPublishedSnapshot=snapshot;
+    }
+    const revision=projectRevision;
+    projectDirtyPublished=snapshot;
+    invoke("project_dirty", {dirty,working:hasPendingProjectOperation(),revision}).catch(() => {
+      if (projectRevision === revision) projectDirtyPublished=null;
+    });
   }
 }
 function closeProjectDialog(result="cancel") {
@@ -68,7 +101,8 @@ function projectDialog(title,message,actions) {
 $("projectDialog").addEventListener("cancel", e => { e.preventDefault(); closeProjectDialog(); });
 $("projectDialog").addEventListener("close", () => { if ($("projectDialog").open) return; const resolve=projectDialogResolve; projectDialogResolve=null; resolve?.("cancel"); syncPreviewVisible(); });
 async function projectError(error) {
-  await projectDialog("工程操作未完成",String(error),[{id:"ok",label:"知道了",primary:true}]);
+  const result=projectDialog("工程操作失败",userFacingError(error,"工程操作失败，请查看错误详情。"),[{id:"ok",label:"知道了",primary:true}]);
+  const details=document.createElement("details"),title=document.createElement("summary"),raw=document.createElement("pre");title.textContent="错误详情";raw.textContent=String(error);details.append(title,raw);$("projectDialogText").append(details);await result;
 }
 async function runProjectAction(action) {
   if (!projectInitialized || busy || projectWorking || mediaImporting > 0 || document.querySelector("dialog[open]")) return false;
@@ -89,7 +123,7 @@ async function saveProjectCore(path=null,saveAs=false) {
   if (!/\.obcut$/i.test(path)) path += ".obcut";
   const snapshot=projectSnapshot();
   await invoke("save_project",{path,project:snapshot});
-  projectPath=path; projectBaseline=projectFingerprint(snapshot); projectNeedsSave=false;
+  projectPath=path; projectBaseline=projectEditFingerprint(snapshot); projectNeedsSave=false;
   await clearCurrentRecovery(); await rememberProject(path); historyLastTime=0;
   updateProjectState(); setStatus(`工程已保存：${path.split(/[\\/]/).pop()}`,"ok");
   return true;
@@ -143,6 +177,7 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
   planGeneration++; bframeVersion++; bframeKey=""; bframeRequest=null; bframeReports=[];
   fastFallbackReason="";
   await invoke("preview_detach"); previewReady=false; currentPath="";
+  agentWorkspaceTaskId="";
   files=[]; sel=-1; rangeZoom=1;rangeViewStart=0; switchMode(document.mode);
   files=probed.map((f,i)=>({...f,source:projectClone(document.files[i]?.source||{})})); sel=document.selected ?? (files.length ? 0 : -1);
   for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
@@ -169,7 +204,7 @@ async function applyProjectDocument(document,probed,path,relocated=false,fromHis
     await refreshPlan();
   } else if (document.export.repair_bframes) warnings.push("重新检测后无法启用原先的 B 帧修复，已关闭该项；请查看输出设置中的检测结果。");
   if (document.export.mode==="copy" && $("mode").value!=="copy") warnings.push("当前素材或设置不支持高速模式，已切换为智能模式。");
-  if(!fromHistory){projectPath=path; projectBaseline=projectFingerprint(); projectNeedsSave=relocated || warnings.length>0;resetHistory();}
+  if(!fromHistory){projectPath=path; projectBaseline=projectEditFingerprint(); projectNeedsSave=relocated || warnings.length>0;resetHistory();}
   paintPicture();paintRange();
   files.forEach(loadThumb); updateProjectState();
   setStatus(path ? `已恢复工程：${path.split(/[\\/]/).pop()}${relocated ? " · 素材位置已更新，请保存" : ""}` : "已新建工程","ok");
@@ -234,14 +269,14 @@ function requestProjectClose() {
   for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
   return runProjectAction(async()=>{
   if (!await confirmProjectReplacement()) return false;
-  projectBaseline=projectFingerprint(); projectNeedsSave=false;
+  projectBaseline=projectEditFingerprint(); projectNeedsSave=false;
   await clearCurrentRecovery();
   await invoke("project_exit"); return true;
   });
 }
 listen("project-close-request",requestProjectClose);
 function initializeProjects() {
-  defaultProject=projectSnapshot(); projectBaseline=projectFingerprint(); projectInitialized=true;resetHistory();
+  defaultProject=projectSnapshot(); projectBaseline=projectEditFingerprint(); projectInitialized=true;resetHistory();
   for (const event of ["input","change","click","keydown"]) document.addEventListener(event,()=>queueMicrotask(updateProjectState));
   setInterval(updateProjectState,400); updateProjectState();
 }

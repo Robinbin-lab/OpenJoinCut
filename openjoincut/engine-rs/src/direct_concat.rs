@@ -22,6 +22,7 @@ pub(crate) fn command(ffmpeg: &str, inputs: &[MediaInfo], output: &str, work: &P
                 let start = parse("start_time").max(0.0); let end = parse("end_time").min(input.duration);
                 if end <= start { continue; }
                 metadata.push_str(&format!("[CHAPTER]\nTIMEBASE=1/1000000\nSTART={}\nEND={}\n", ((offset+start)*1e6).round() as i64, ((offset+end)*1e6).round() as i64));
+                if c["tags"]["title"].as_str().is_none(){metadata.push_str("title=\n");}
                 if let Some(tags) = c["tags"].as_object() { for (k,v) in tags { if let Some(v) = v.as_str() { metadata.push_str(&format!("{}={}\n",escape(k),escape(v))); } } }
             }
         }
