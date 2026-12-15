@@ -133,6 +133,19 @@ fn cli_check_service_is_read_only_and_never_invokes_an_encoder() {
         verification: "sha256".into(),
     };
     let before = snapshot(&r);
+    let rejected = batch::check_read_only(
+        wrapper.to_str().unwrap(),
+        std::slice::from_ref(&source),
+        &s,
+        "20261111_2000",
+        None,
+    ).unwrap_err();
+    assert_eq!(rejected.kind, "PLAN_FAILED");
+    assert!(rejected.message.contains("SSD 中转暂不提供"));
+    assert_eq!(snapshot(&r), before);
+    assert!(!counter.exists());
+
+    s.execution = Execution::default();
     let report = batch::check_read_only(
         wrapper.to_str().unwrap(),
         &[source.clone()],

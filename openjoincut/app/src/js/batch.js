@@ -34,16 +34,21 @@ function paintBatchSettings(){
   paintBatchControls();paintBatchAudio();paintBatchSummary();paintBatchTiming();paintBatchLocation();paintExecution("batch");
 }
 function paintBatchControls(){
-  const balanced=batchSettings.preset==="balanced-hevc";
+  const balanced=["balanced-hevc","x265-medium"].includes(batchSettings.preset);
   $("batchPreset").querySelector('[value="balanced-hevc"]').disabled=hwInfo?.hevc!=="hevc_videotoolbox";
   $("batchHw").options[0].textContent=hwInfo?.family==="videotoolbox"?"Apple 硬件编码":"硬件编码";
   $("batchQuality").disabled=balanced;
-  $("batchQuality").placeholder=balanced?"自动（均衡）":"默认：H.264 21 / H.265 24";
-  $("batchQualityHint").textContent=balanced?"使用 Apple H.265 硬件编码，兼顾速度和文件大小。支持 8 位 SDR。":"数值越小，质量越高、文件通常越大。不同编码器的参数分别生效。";
+  $("batchQuality").placeholder=batchSettings.preset==="x265-medium"?"CRF 20":balanced?"自动（均衡）":"默认：H.264 21 / H.265 24";
+  $("batchQualityHint").textContent=batchSettings.preset==="x265-medium"
+    ?"x265 · medium · CRF 20，按原片保留 8 位或 10 位 SDR 和亮度范围。"
+    :batchSettings.preset==="hevc-q73"?"Apple H.265 硬件编码 · 固定 q73。"
+    :balanced?"Apple H.265 硬件编码，按原片保留 8 位或 10 位 SDR。"
+    :"数值越小，质量越高、文件通常越大。保留 10 位请选择 H.265。";
   $("batchQualityLabel").classList.toggle("hide",batchSettings.rate_control!=="quality");$("batchBitrateLabel").classList.toggle("hide",batchSettings.rate_control!=="bitrate");
   for(const id of ["batchWidthLabel","batchHeightLabel"])$(id).classList.toggle("hide",$("batchSize").value!=="custom");
   $("batchFit").disabled=!batchSettings.width;
-  $("batchThreads").disabled=batchSettings.hw!=="cpu";
+  $("batchThreads").disabled=batchSettings.hw!=="cpu"||batchSettings.preset==="x265-medium";
+  $("batchGop").disabled=batchSettings.preset==="x265-medium";
   $("batchParallelJobs").disabled=batchJobs.length>0;
   const audioDisabled=["copy","none"].includes(batchSettings.audio_mode);
   for(const id of ["batchAudioBitrate","batchSampleRate","batchChannels"])$(id).disabled=audioDisabled;
@@ -69,7 +74,7 @@ function invalidateBatch(){agentTaskId="";batchGeneration++;batchKey="";batchJob
 for(const [id,key] of Object.entries(batchFields))$(id).addEventListener("change",()=>{
   batchSettings[key]=batchNumeric.has(key)?numOrNull($(id).value):$(id).value;
   if(key==="preset"){
-    if(batchSettings.preset!=="custom"){const p=batchSettings.preset;Object.assign(batchSettings,{codec:p==="balanced-hevc"?"hevc":"h264",hw:"auto",rate_control:"quality",quality:null,bitrate_kbps:null});}
+    if(batchSettings.preset!=="custom"){const p=batchSettings.preset;Object.assign(batchSettings,{codec:p==="h264"?"h264":"hevc",hw:p==="x265-medium"?"cpu":"auto",rate_control:"quality",quality:null,bitrate_kbps:null,...(p==="x265-medium"?{threads:null,keyframe_interval:null}:{})});}
     paintBatchSettings();
   } else if(["codec","hw","rate_control","quality","bitrate_kbps"].includes(key)){batchSettings.preset="custom";$("batchPreset").value="custom";}
   if(key==="audio_mode" && ["copy","none"].includes(batchSettings.audio_mode)){batchSettings.sample_rate=null;batchSettings.channels=null;$("batchSampleRate").value="";$("batchChannels").value="";}

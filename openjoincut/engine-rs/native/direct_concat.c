@@ -534,6 +534,8 @@ clock_done:
 int ob_direct_concat(int count, const char **paths, const int *audio_indices, const char *destination, int sar_num, int sar_den,
                      int repair_bframes, Control control, void *opaque, char *error, size_t error_size,
                      char *report, size_t report_size) {
+    const unsigned int hvc1 = MKTAG('h', 'v', 'c', '1');
+    int preserve_hvc1 = 1;
     int ret = 0, header = 0, repaired = 0, detected = 0, source_index = -1;
     const char *phase = "preflight";
     const char *failure_kind = "io";
@@ -561,6 +563,9 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
+        const AVCodecParameters *video = v->codecpar;
+        preserve_hvc1 &= video->codec_id == AV_CODEC_ID_HEVC && video->codec_tag == hvc1 &&
+                         video->extradata_size >= 23 && video->extradata[0] == 1;
         i->fps = v->avg_frame_rate;
         i->frames = v->nb_frames;
         i->audio_frames = a ? a->nb_frames : 0;
@@ -710,7 +715,10 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         if ((ret = avcodec_parameters_copy(ov->codecpar, aspect_filter->par_out)) < 0)
             goto done;
     }
-    ov->codecpar->codec_tag = 0;
+    // The preflight already compares the complete decoder configuration across inputs.
+    // Keep the sample entry only when every copied stream was already hvc1.
+    int has_iso_sample_entry = !strcmp(out->oformat->name, "mp4") || !strcmp(out->oformat->name, "mov");
+    ov->codecpar->codec_tag = preserve_hvc1 && has_iso_sample_entry ? hvc1 : 0;
     ov->time_base = (AVRational){1, 90000};
     if (first->compatible || (first->repair && first->head_boundary))
         ov->time_base = sv->time_base;

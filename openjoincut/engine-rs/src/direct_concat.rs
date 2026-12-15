@@ -5,17 +5,55 @@ use crate::{probe, CancelToken, MediaInfo, MergeError};
 fn io(e: impl std::fmt::Display) -> MergeError { MergeError::Io(e.to_string()) }
 fn escape(s: &str) -> String { s.replace('\\', "\\\\").replace('=', "\\=").replace(';', "\\;").replace('#', "\\#").replace('\n', "\\\n") }
 
+fn can_preserve_hvc1(video: &probe::VideoInfo) -> bool {
+    video.codec == "hevc" && video.codec_tag == "hvc1" && video.extradata_size >= 23
+}
+
+fn is_mp4_or_mov(output: &str) -> bool {
+    use crate::container::Container;
+    matches!(Container::from_path(output), Container::Mp4 | Container::Mov)
+}
+
+/// A single-stream remux keeps the decoder configuration and encoded samples.
+pub(crate) fn preserve_video_tag(args: &mut Vec<String>, video: &probe::VideoInfo, output: &str) {
+    if is_mp4_or_mov(output) && can_preserve_hvc1(video) {
+        args.extend(["-tag:v:0".into(), "hvc1".into()]);
+    }
+}
+
 /// Portable FFmpeg route; preserve the first file's metadata and all source chapters.
-pub(crate) fn command(ffmpeg: &str, inputs: &[MediaInfo], output: &str, work: &Path) -> Result<Vec<String>, MergeError> {
+pub(crate) fn command(
+    ffmpeg: &str, inputs: &[MediaInfo], source_inputs: &[MediaInfo], output: &str, work: &Path,
+) -> Result<Vec<String>, MergeError> {
     let manifest = work.join("direct.ffconcat");
     let mut list = String::from("ffconcat version 1.0\n");
     let mut metadata = String::from(";FFMETADATA1\n");
     let mut offset = 0.0;
+    let hevc_mp4 = is_mp4_or_mov(output) && inputs[0].video.codec == "hevc";
+    // The portable path may already have copied the selected tracks to MKV,
+    // which does not carry the original MP4 sample-entry tag.
+    let mut preserve_hvc1 = hevc_mp4 && source_inputs.iter().all(|input| can_preserve_hvc1(&input.video));
+    let mut configuration_hash = None;
     for input in inputs {
         list.push_str(&format!("file '{}'\n", input.file.replace('\\', "/").replace('\'', "'\\''")));
-        let result = crate::proc::command(&probe::ffprobe_from_ffmpeg(ffmpeg)).args(["-v","error","-show_chapters","-of","json",&input.file]).output().map_err(io)?;
+        let mut cmd = crate::proc::command(&probe::ffprobe_from_ffmpeg(ffmpeg));
+        cmd.args(["-v", "error", "-show_chapters"]);
+        if preserve_hvc1 {
+            cmd.args(["-select_streams", "v:0", "-show_streams", "-show_data_hash", "sha256",
+                "-show_entries", "stream=extradata_hash"]);
+        }
+        let result = cmd.args(["-of", "json", &input.file]).output().map_err(io)?;
         if !result.status.success() { return Err(io(String::from_utf8_lossy(&result.stderr))); }
         let root: serde_json::Value = serde_json::from_slice(&result.stdout).map_err(io)?;
+        if preserve_hvc1 {
+            match root["streams"][0]["extradata_hash"].as_str() {
+                Some(hash) => {
+                    let expected = configuration_hash.get_or_insert_with(|| hash.to_owned());
+                    preserve_hvc1 = expected == hash;
+                }
+                None => preserve_hvc1 = false,
+            }
+        }
         if let Some(chapters) = root["chapters"].as_array() {
             for c in chapters {
                 let parse = |key: &str| c[key].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
@@ -39,6 +77,10 @@ pub(crate) fn command(ffmpeg: &str, inputs: &[MediaInfo], output: &str, work: &P
         let filter = match v.codec.as_str() { "h264" => Some("h264_metadata"), "hevc" => Some("hevc_metadata"), _ => None };
         if let Some(filter) = filter { args.extend(["-bsf:v".into(), format!("{filter}=sample_aspect_ratio={}/{}",sar[0],sar[1])]); }
     } }
+    if hevc_mp4 {
+        let tag = if preserve_hvc1 { "hvc1" } else { "hev1" };
+        args.extend(["-tag:v:0".into(), tag.into()]);
+    }
     crate::container::push_muxer(&mut args,output);
     if Path::new(output).extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp4")||s.eq_ignore_ascii_case("mov")) { args.extend(["-movie_timescale".into(),"1000".into()]); }
     args.push(output.into());Ok(args)
@@ -97,3 +139,60 @@ pub(crate) fn native<F:FnMut(f64)>(_:&[MediaInfo],_:&str,_:bool,_:Option<&Cancel
 
 #[cfg(not(target_os="macos"))]
 fn native_flags<F:FnMut(f64)>(_:&[MediaInfo],_:&str,_:i32,_:Option<&CancelToken>,_:&mut F)->Result<Option<serde_json::Value>,MergeError>{Ok(None)}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn portable_copy_preserves_hvc1_through_track_selection_and_keeps_chapters() {
+        fn ffmpeg(args: &[&str]) {
+            let result = Command::new("ffmpeg").args(["-nostdin", "-y"]).args(args).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        }
+
+        crate::workdir::with_owned(None, "portable-hvc1", |work| {
+            let paths: Vec<_> = ["source.mov", "selected.mkv", "hev1.mp4", "chapter.txt",
+                "joined.mp4", "mixed.mp4"].into_iter()
+                .map(|name| work.join(name).unwrap().to_string_lossy().into_owned()).collect();
+            let [source, selected, hev1, chapter, joined, mixed] = paths.as_slice() else {
+                unreachable!();
+            };
+            work.join("direct.ffconcat")?;
+            work.join("chapters.ffmetadata")?;
+            fs::write(chapter, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Start\n").map_err(io)?;
+            ffmpeg(&["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+                "-i", chapter, "-map_metadata", "1", "-c:v", "libx265", "-preset", "ultrafast",
+                "-x265-params", "log-level=error:pools=2", "-tag:v", "hvc1", source]);
+            ffmpeg(&["-v", "error", "-i", source, "-c", "copy", selected]);
+            ffmpeg(&["-v", "error", "-i", source, "-c", "copy", "-tag:v", "hev1", hev1]);
+            let src = probe::probe("ffprobe", source).unwrap();
+            let track = probe::probe("ffprobe", selected).unwrap();
+            assert_eq!(src.video.codec_tag, "hvc1");
+            assert_ne!(track.video.codec_tag, "hvc1");
+
+            for (effective, original, out, expected_tag) in [
+                (vec![track.clone(), track], vec![src.clone(), src.clone()], joined, "hvc1"),
+                (vec![src.clone(), probe::probe("ffprobe", hev1).unwrap()],
+                 vec![src, probe::probe("ffprobe", hev1).unwrap()], mixed, "hev1"),
+            ] {
+                let args = command("ffmpeg", &effective, &original, out, work)?;
+                ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>());
+                assert_eq!(probe::probe("ffprobe", out).unwrap().video.codec_tag, expected_tag);
+                let evidence = Command::new("ffprobe").args(["-v", "error", "-show_chapters",
+                    "-of", "json", out]).output().unwrap();
+                let evidence: serde_json::Value = serde_json::from_slice(&evidence.stdout).unwrap();
+                assert_eq!(evidence["chapters"].as_array().unwrap().len(), 2);
+                ffmpeg(&["-v", "error", "-xerror", "-i", out, "-f", "null", "-"]);
+            }
+            for path in paths {
+                work.accept_written_file(Path::new(&path))?;
+            }
+            for name in ["direct.ffconcat", "chapters.ffmetadata"] {
+                work.accept_written_file(&work.join(name)?)?;
+            }
+            Ok(())
+        }).unwrap();
+    }
+}

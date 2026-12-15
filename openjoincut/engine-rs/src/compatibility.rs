@@ -61,6 +61,7 @@ pub(crate) fn repair<F:FnMut(f64)>(ffmpeg:&str,input:&MediaInfo,out:&str,work:&P
         "-map".into(),"0:v:0".into(),"-map".into(),format!("1:{}",input.audio_spec()),"-map_metadata".into(),"1".into(),"-map_chapters".into(),"1".into(),
         "-c:v".into(),"copy".into(),"-af".into(),"aresample=48000:async=1:min_hard_comp=0.000001:first_pts=0".into()]);
     args.extend(crate::command::audio_encode_args(&opts.encode));
+    direct_concat::preserve_video_tag(&mut args, &input.video, out);
     crate::container::push_muxer(&mut args,out);
     // Match the existing audio mux clock policy. An automatic LCM of the
     // track clocks can overflow a signed 32-bit QT chapter sample duration.
@@ -93,7 +94,9 @@ pub(crate) fn normalize_audio<F:FnMut(f64)>(ffmpeg:&str,input:&MediaInfo,out:&st
     let mut args=vec!["-v".into(),"warning".into(),"-xerror".into(),"-y".into(),"-progress".into(),"pipe:1".into(),"-nostats".into(),"-copyts".into(),"-i".into(),input.file.clone(),"-map".into(),"0:v:0".into()];
     input.map_audio(&mut args,0);
     args.extend(["-map_metadata".into(),"0".into(),"-map_chapters".into(),"0".into(),"-c:v".into(),"copy".into(),"-af".into(),"aresample=48000:async=1:min_hard_comp=0.000001:first_pts=0".into()]);
-    args.extend(crate::command::audio_encode_args(&opts.encode));crate::container::push_muxer(&mut args,out);
+    args.extend(crate::command::audio_encode_args(&opts.encode));
+    direct_concat::preserve_video_tag(&mut args, &input.video, out);
+    crate::container::push_muxer(&mut args,out);
     crate::container::push_movie_clock(&mut args, out, Some(48000));
     args.extend(["-avoid_negative_ts".into(),"disabled".into(),out.into()]);
     crate::run_ffmpeg(ffmpeg,&args,"拼接音频兼容编码（视频原样保留）",input.duration,opts.cancel.as_ref(),&mut progress)

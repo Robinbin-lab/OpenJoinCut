@@ -8,8 +8,8 @@
 
 ## 安装
 
-1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.3.2-macos-arm64.dmg`。
-2. 可使用 `shasum -a 256 文件名` 与同一 Release 的 `SHA256SUMS.txt` 核对完整性。
+1. 从本项目 GitHub Release 下载 `OpenJoinCut-0.3.5-macos-arm64.dmg`。
+2. 可使用 `shasum -a 256 文件名` 与同一 Release 的 `OpenJoinCut-0.3.5-SHA256SUMS.txt` 核对完整性。
    校验和用于核对下载完整性，不能替代 Apple 开发者身份签名。
 3. 打开 DMG，把 `OpenJoinCut.app` 拖入 Applications。
    也可下载 ZIP，解压后把应用移入 Applications。
@@ -28,11 +28,16 @@
 
 卸载时删除应用即可。若需保留设置和最近工程，不要删除上述用户数据目录。
 
-## 已知限制
+## 保存位置与兼容性
 
-普通直接输出支持按文件系统实际权限与保存能力执行，包括 NTFS；不会因文件系统名称而封禁。SSD 中转尚未验收，保持原有限制。本轮只在 APFS 回归，没有重新验证 NTFS 驱动安全性。
-通用成品全片解码不是正常产品流程；基础检查通过不代表已发现全部潜在码流或画质缺陷。
+导出到外置磁盘前，请确认目标目录可写且空间充足。NTFS 写入取决于系统驱动和挂载权限。此版本在 APFS 上验证。
 
-本次是在 macOS 27.2 上完成测试；
-尚未在另一台全新 Mac 上验证。精确高速剪切、其他编码异常修复和跨平台发行仍有支持边界。
-发现问题时，请提供操作步骤、脱敏后的编码参数及日志，避免上传私人视频或完整个人路径。
+测试环境为 Apple Silicon 设备和 macOS 27.2。反馈问题时，请附上操作步骤和脱敏后的媒体参数。
+
+## Installation on Mac
+
+1. On an Apple Silicon Mac running macOS 27.0 or later, download the DMG or ZIP from the [latest release](https://github.com/Robinbin-lab/OpenJoinCut/releases/latest). Compare its SHA-256 digest with the published checksums.
+2. Open the DMG or extract the ZIP. Drag OpenJoinCut into Applications. FFmpeg and mpv are included.
+3. The app is ad-hoc signed and not notarized. If macOS blocks it, verify the source and checksum before choosing Open Anyway in System Settings → Privacy & Security.
+
+The interface is in Simplified Chinese. Project files reference the original videos. Keep the media with your project when moving it to another computer.

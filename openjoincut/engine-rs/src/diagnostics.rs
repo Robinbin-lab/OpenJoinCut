@@ -49,12 +49,29 @@ pub struct LogSummary {
     pub input_decode_error_lines: u64,
     pub error_lines: u64,
     pub warning_lines: u64,
+    /// Encoder/muxer observations, never a count of proven duplicate pictures.
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub video_timestamp_lines: u64,
     pub suspected_corruption_lines: u64,
     pub chapter_reference_error_lines: u64,
     pub issue_examples: Vec<String>,
     pub stderr_tail: String,
     pub tail_truncated: bool,
 }
+fn is_zero_count(n: &u64) -> bool { *n == 0 }
+
+// The independent transcode maps video first. Older muxers name it 0:0.
+// Match the emitting stream and message, not paths, ordinary warnings or audio.
+fn video_timestamp_warning(line: &str, body: &str) -> bool {
+    let video = line.starts_with("[vost#") || line.starts_with("[venc#");
+    let corrected = (body.starts_with("non-monotonic dts") || body.starts_with("non-monotonous dts"))
+        && body.contains("previous:") && body.contains("current:") && body.contains("changing to");
+    (corrected && (video || body.contains("output stream 0:0;")))
+        || (video && (body.starts_with("non-strictly-monotonic pts")
+            || body.starts_with("non-monotonic pts")
+            || (body.starts_with("invalid dts:") && body.contains("pts:"))))
+}
+
 impl LogSummary {
     pub(crate) fn observe(&mut self, line: &str) {
         let lower = line.to_ascii_lowercase();
@@ -72,6 +89,9 @@ impl LogSummary {
         let warning = !filename_summary && ((level_line && severity.is_some_and(|(_,level)|level=="[warning]")) || ["corrupt decoded frame", "packet corrupt",
             "non-monotonous dts", "non-monotonic dts", "missing reference picture", "concealing "]
             .iter().any(|pattern| lower.contains(pattern)));
+        if !filename_summary && video_timestamp_warning(&lower,body) {
+            self.video_timestamp_lines += 1;
+        }
         self.input_decode_error_lines += u64::from(input_error);
         self.error_lines += u64::from(error);
         self.warning_lines += u64::from(warning);
@@ -160,6 +180,7 @@ impl TranscodeDiagnostics {
     }
     pub(crate) fn needs_review(&self) -> bool {
         self.observed_stage_error || self.stages.iter().any(|s|stage_needs_review(&s.stage,&s.input_origin,&s.run)) || self.process.log.error_lines > 0 || self.process.log.suspected_corruption_lines > 0
+            || self.process.log.video_timestamp_lines > 0
             || !self.process.log.capture_complete || !self.process.progress.end_reported
             || self.repair_probe.as_ref().is_some_and(|p| p.error_lines > 0)
             || self.input_probe.error_lines > self.input_probe.chapter_reference_error_lines
@@ -193,7 +214,10 @@ impl TranscodeDiagnostics {
         if log.suspected_corruption_lines > 0 {
             add("SOURCE_CORRUPTION_SUSPECTED", "解码日志出现坏包、缺失参考帧或错误隐藏提示；输入完整性需复核（中间文件异常不能归咎原片），成片将隔离，不能按普通成功处理。");
         }
-        if log.warning_lines > 0 {
+        if log.video_timestamp_lines > 0 {
+            add("VIDEO_TIMESTAMP_ANOMALY", &format!("视频时间戳异常，共 {} 条记录。请检查播放是否流畅。", log.video_timestamp_lines));
+        }
+        if log.warning_lines > log.video_timestamp_lines {
             add("FFMPEG_WARNING_LOG", "处理日志包含警告；不等同于已经确认成片损坏。");
         }
         if self.frame_count_comparison == "needs_review" {
@@ -426,4 +450,38 @@ fn intermediate_chapter_probe(stage: &str, origin: &str, run: &RunDiagnostics) -
     assert!(report.needs_review());
     assert_eq!(report.last_critical_stage.unwrap().run.log.input_decode_error_lines, 1);
  }
+}
+
+#[cfg(test)]
+mod transcode_clock_tests {
+    use super::*;
+    const CORRECTION: &str = "[vost#0:0/libx265 @ 0x1] [warning] Non-monotonic DTS; previous: 1001, current: 1001; changing to 1002.";
+    #[test]
+    fn successful_exit_and_metadata_do_not_clear_a_video_clock_correction() {
+        let mut run = RunDiagnostics::default();
+        run.exit_code = Some(0);
+        run.progress.end_reported = true;
+        run.log.capture_complete = true;
+        for _ in 0..4 { run.log.observe("[mux @ 0] [warning] unrelated message"); }
+        for _ in 0..40 { run.log.observe(CORRECTION); }
+        let mut d = TranscodeDiagnostics::started(run, Some(178));
+        d.check_metadata(Some(178), true);
+        d.basic_checks_passed = true;
+        assert!(d.needs_review() && !d.source_damaged());
+        assert_eq!(d.process.log.video_timestamp_lines, 40);
+        assert!(d.warnings().iter().any(|w| w.code == "VIDEO_TIMESTAMP_ANOMALY"));
+        let restored: TranscodeDiagnostics = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+        assert!(restored.needs_review());
+    }
+    #[test]
+    fn only_video_diagnostics_count() {
+        let mut log: LogSummary = serde_json::from_str("{}").unwrap();
+        log.observe(&CORRECTION.replace("vost#0:0/libx265", "aost#0:1/copy"));
+        log.observe("[info] Input #0, from 'Non-monotonic DTS; previous: 1, current: 1; changing to 2.mp4'");
+        log.observe("[vost#0:0 @ 0] [warning] Non-monotonic DTS");
+        assert_eq!(log.video_timestamp_lines, 0);
+        log.observe("[mp4 @ 0] [warning] Non-monotonous DTS in output stream 0:0; previous: 1, current: 1; changing to 2.");
+        log.observe("[vost#0:0/libx265 @ 0] [warning] Non-strictly-monotonic PTS");
+        assert_eq!(log.video_timestamp_lines, 2);
+    }
 }

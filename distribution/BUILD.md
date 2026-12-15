@@ -2,11 +2,11 @@
 
 ## 开发构建
 
-需要 macOS、Xcode Command Line Tools、稳定版 Rust、Python 3，以及 FFmpeg 和 mpv 开发库。
+需要 macOS、Xcode Command Line Tools、稳定版 Rust、Node.js 20+、ripgrep、Python 3，以及 FFmpeg 和 mpv 开发库。
 当前发行工具链为 arm64 macOS 27；本次依赖版本见应用内 `Resources/dependencies.json`。
 
 ```sh
-brew install ffmpeg mpv cmake pkg-config
+brew install ffmpeg mpv cmake pkg-config node ripgrep
 bash script/build_and_run.sh
 bash script/test_macos.sh
 bash script/validate_macos.sh
@@ -15,6 +15,8 @@ bash script/validate_macos.sh
 运行 `source script/env.sh` 可以使用仓库内已安装的 Rust 工具链，否则使用系统工具链。
 可通过 `FFMPEG_PREFIX`、`MPV_PREFIX` 指定开发库位置。
 `OPENJOINCUT_CONFIG_DIR` 允许为测试指定独立的绝对配置目录。
+
+媒体回归测试使用合成素材，默认写入项目下的 `artifacts/macos-tests/media`。请使用 APFS 工作目录，也可用 `OPENJOINCUT_TEST_DIR` 指定独立的 APFS 测试目录。
 
 ## 独立发行包
 

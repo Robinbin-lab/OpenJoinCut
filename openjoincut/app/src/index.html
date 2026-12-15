@@ -494,7 +494,7 @@
   <div class="dlg-head"><span class="b">OpenJoinCut</span><span id="batchTitle">批量转码设置</span><span class="spacer"></span><button type="button" class="x" id="batchClose" aria-label="关闭">×</button></div>
   <div class="batch-body" id="batchSettings">
     <p id="batchSubtitle">每个视频单独保存</p>
-    <div class="frow"><label for="batchPreset">转码预设</label><select id="batchPreset" class="grow"><option value="balanced-hevc">均衡 · H.265 硬件</option><option value="h264">H.264 · 兼容优先</option><option value="custom">自定义</option></select><button type="button" class="btn-mini" id="batchSavePreset">保存预设</button><button type="button" class="btn-mini" id="batchLoadPreset">我的预设</button></div>
+    <div class="frow"><label for="batchPreset">转码预设</label><select id="batchPreset" class="grow"><option value="balanced-hevc">均衡 · H.265 硬件</option><option value="h264">H.264 · 兼容优先</option><option value="x265-medium">H.265 · x265 软件 · CRF 20</option><option value="custom">自定义</option></select><button type="button" class="btn-mini" id="batchSavePreset">保存预设</button><button type="button" class="btn-mini" id="batchLoadPreset">我的预设</button></div>
     <p class="pref-note">设置应用于全部文件；默认保留各自尺寸、帧率和完整时长。</p>
     <div id="batchExecutionNotice" class="execution-notice hide" role="status"></div><div class="batch-location" aria-label="批量转码输出位置">
       <div class="frow"><label for="batchOutputLocation">输出位置</label><select id="batchOutputLocation" class="grow"><option value="source">各文件各自的原目录</option><option value="custom">自定义输出文件夹</option></select></div>
@@ -510,7 +510,7 @@
         <label id="batchQualityLabel">质量参数（0–51）<input id="batchQuality" type="number" min="0" max="51" placeholder="自动（均衡）"></label>
         <label id="batchBitrateLabel" class="hide">视频码率（Kbps）<input id="batchBitrate" type="number" min="100" max="1000000" placeholder="例如 6000"></label>
       </div>
-      <p class="pref-note" id="batchQualityHint">使用 Apple H.265 硬件编码，兼顾速度和文件大小。支持 8 位 SDR。</p>
+      <p class="pref-note" id="batchQualityHint">Apple H.265 硬件编码，按原片保留 8 位或 10 位 SDR。</p>
       <h3>画面规格</h3><div class="batch-fields">
         <label>分辨率<select id="batchSize"><option value="">保留各自原始尺寸</option><option value="3840x2160">3840×2160（4K）</option><option value="2560x1440">2560×1440</option><option value="1920x1080">1920×1080</option><option value="1280x720">1280×720</option><option value="854x480">854×480</option><option value="custom">自定义尺寸</option></select></label>
         <label>帧率<select id="batchFps"><option value="">保留各自原始帧率</option><option value="24">24 fps</option><option value="25">25 fps</option><option value="30">30 fps</option><option value="50">50 fps</option><option value="60">60 fps</option><option value="120">120 fps</option></select></label>

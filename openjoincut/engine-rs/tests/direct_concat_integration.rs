@@ -87,6 +87,15 @@ fn compatible_hevc_keeps_chapters_and_copies_picture_payloads() {
  let result=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned(),src.to_string_lossy().into_owned()],out.to_str().unwrap(),&MergeOptions{mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
  assert!(result.transcoded.is_empty());assert_eq!(result.diagnostics.unwrap()["route"],"direct-remux");
  let metadata=probe(&out);assert_eq!(metadata["chapters"].as_array().unwrap().len(),2);assert_eq!(metadata["streams"][0]["codec_name"],"hevc");
+ assert_eq!(metadata["streams"][0]["codec_tag_string"],"hvc1");
+ let mixed_source=d.join("hev1.mp4");
+ run(&["-v","error","-y","-i",src.to_str().unwrap(),"-map","0:v:0","-map","0:a:0",
+       "-c","copy","-tag:v","hev1",mixed_source.to_str().unwrap()]);
+ let mixed_output=d.join("mixed.mp4");
+ let mixed=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned(),mixed_source.to_string_lossy().into_owned()],
+     mixed_output.to_str().unwrap(),&MergeOptions{mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
+ assert!(mixed.transcoded.is_empty());
+ assert_eq!(probe(&mixed_output)["streams"][0]["codec_tag_string"],"hev1");
  let hevc_hashes=|path:&Path| {
   let o=Command::new("ffmpeg").args(["-v","error","-i",path.to_str().unwrap(),"-map","0:v:0","-c","copy","-bsf:v","hevc_mp4toannexb,filter_units=pass_types=0-31","-f","framehash","-"]).output().unwrap();assert!(o.status.success());
   String::from_utf8_lossy(&o.stdout).lines().filter(|l|!l.starts_with('#')).filter_map(|l|l.split(',').nth(5).map(|h|h.trim().to_string())).collect::<Vec<_>>()

@@ -3,6 +3,17 @@ mod support;
 #[cfg(unix)]
 #[test]
 fn known_dangling_chapter_reference_is_remuxed_without_changing_packet_clocks_or_payloads() {
+    check_chapter_remux("h264", "avc1");
+}
+
+#[cfg(unix)]
+#[test]
+fn hevc_chapter_remux_keeps_hvc1() {
+    check_chapter_remux("hevc", "hvc1");
+}
+
+#[cfg(unix)]
+fn check_chapter_remux(codec: &str, sample_entry: &str) {
     use openjoincut_engine::{self as e, Hardware, MergeOptions, Mode};
     use std::{
         os::unix::fs::{symlink, PermissionsExt},
@@ -14,7 +25,7 @@ fn known_dangling_chapter_reference_is_remuxed_without_changing_packet_clocks_or
     support::require_apfs(&base).unwrap();
     let cross_work=std::env::var_os("OPENJOINCUT_CROSS_VOLUME_TEST_DIR").map(PathBuf::from);
     if let Some(p)=cross_work.as_ref(){support::require_apfs(p).unwrap();#[cfg(unix)]{use std::os::unix::fs::MetadataExt;assert_ne!(std::fs::metadata(p).unwrap().dev(),std::fs::metadata(&base).unwrap().dev(),"cross-volume test must use distinct devices");}}
-    let r = base.join(format!("chapter-remux-{}", e::control::nonce()));
+    let r = base.join(format!("chapter-remux-{codec}-{}", e::control::nonce()));
     std::fs::create_dir(&r).unwrap();
     let which = |name: &str| {
         let o = Command::new("/usr/bin/which").arg(name).output().unwrap();
@@ -129,6 +140,10 @@ sys.exit(p.returncode)
         out.to_str().unwrap(),
         &MergeOptions {
             mode: Mode::Encode,
+            target_override: Some(e::plan::TargetOverride {
+                codec: Some(codec.into()),
+                ..Default::default()
+            }),
             work_dir:cross_work.clone(),
             hardware: Some(Hardware::cpu()),
             encode: e::command::EncodeOptions {
@@ -226,6 +241,7 @@ sys.exit(p.returncode)
             "-v",
             "error",
             "-show_chapters",
+            "-show_streams",
             "-show_format",
             "-of",
             "json",
@@ -234,6 +250,7 @@ sys.exit(p.returncode)
         .output()
         .unwrap();
     let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info["streams"][0]["codec_tag_string"], sample_entry);
     assert_eq!(info["format"]["tags"]["title"], "Keep global title");
     assert_eq!(info["chapters"][0]["tags"]["title"], "Keep chapter title");
     // A failed remux must retain the already-encoded staged file, not publish

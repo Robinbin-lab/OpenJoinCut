@@ -4,12 +4,14 @@ use crate::{probe::{self,MediaInfo},diagnostics::{LogSummary,Warning},MergeError
 pub struct Check {pub status:String,pub issues:Vec<String>,pub warnings:Vec<Warning>,pub bytes:u64,pub elapsed_ms:u64}
 #[derive(Debug,Clone,serde::Serialize,serde::Deserialize)]
 pub struct Expected {
+ #[serde(default,skip_serializing_if="Option::is_none")]
+ pub(crate) signal:Option<crate::transcode_signal::Signal>,
  pub container:String,pub codec:String,pub width:u32,pub height:u32,
  pub fps:Option<f64>,pub audio:Option<(String,u32,u32)>,
  pub duration:f64,pub video_duration:Option<f64>,pub audio_duration:Option<f64>,pub tolerance:f64,pub input_bytes:u64,pub compare_frame_counts:bool,
 }
 impl Expected {
- pub fn source(info:&MediaInfo,path:&str,duration:f64)->Self{Self{container:std::path::Path::new(path).extension().unwrap_or_default().to_string_lossy().to_lowercase(),codec:info.video.codec.clone(),width:info.video.width,height:info.video.height,fps:None,audio:info.audio.as_ref().map(|a|(a.codec.clone(),a.channels,a.sample_rate)),duration,video_duration:Some(duration),audio_duration:info.audio.as_ref().map(|_|duration),tolerance:1.0,input_bytes:0,compare_frame_counts:false}}
+ pub fn source(info:&MediaInfo,path:&str,duration:f64)->Self{Self{signal:None,container:std::path::Path::new(path).extension().unwrap_or_default().to_string_lossy().to_lowercase(),codec:info.video.codec.clone(),width:info.video.width,height:info.video.height,fps:None,audio:info.audio.as_ref().map(|a|(a.codec.clone(),a.channels,a.sample_rate)),duration,video_duration:Some(duration),audio_duration:info.audio.as_ref().map(|_|duration),tolerance:1.0,input_bytes:0,compare_frame_counts:false}}
  pub fn target(&mut self,t:&crate::plan::Target,has_audio:bool){self.codec=t.codec.clone();self.width=t.video.width;self.height=t.video.height;self.fps=Some(t.video.fps);self.audio=has_audio.then(||(t.audio.codec.clone(),t.audio.channels,t.audio.sample_rate));}
 }
 fn valid_clock(s:&str)->bool{let Some((n,d))=s.split_once('/')else{return false};matches!((n.parse::<u64>(),d.parse::<u64>()),(Ok(n),Ok(d))if n>0&&d>0)}
@@ -19,6 +21,7 @@ pub fn evaluate(out:&MediaInfo,log:&LogSummary,e:&Expected,bytes:u64)->Check{
  let container=match e.container.as_str(){"mp4"|"mov"|"m4v"=>out.container.split(',').any(|s|s=="mov"||s=="mp4"),"mkv"=>out.container.split(',').any(|s|s=="matroska"),"ts"=>out.container=="mpegts",x=>out.container.split(',').any(|s|s==x)};
  if bytes==0{fail("输出文件为空");}if !container{fail("输出容器不符合任务要求");}
  if out.video.codec!=e.codec{fail("视频编码不符合任务要求");}if (out.video.width,out.video.height)!=(e.width,e.height){fail("分辨率不符合实际输出方案");}
+ if let Some(signal)=e.signal { if let Err(reason)=signal.verify(&out.video) { fail(&reason); } }
  if !valid_clock(&out.video.time_base){fail("输出视频时间基无效");}
  if let Some(fps)=e.fps{if !out.timing.nominal_fps.unwrap_or(out.video.fps).is_finite()||out.timing.nominal_fps.unwrap_or(out.video.fps)<=0.||(out.timing.nominal_fps.unwrap_or(out.video.fps)-fps).abs()>0.02_f64.max(fps*0.001){fail("输出帧率不符合指定的恒定帧率方案");}}
  if e.fps.is_some_and(|fps|(out.video.fps-fps).abs()>0.02_f64.max(fps*0.001)){c.warnings.push(Warning{code:"AVERAGE_FRAME_RATE_DIFFERS".into(),message:"平均帧率与目标标称帧率不同；可能由时长边界或混合时间轴引起，未据此确认丢帧。".into()});}

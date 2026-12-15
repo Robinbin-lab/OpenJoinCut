@@ -26,7 +26,8 @@ for file in ['LICENSE','COPYING.GPL-3.0','THIRD_PARTY_NOTICES.md','release.json'
              'openjoincut/app/src-tauri/Cargo.toml','openjoincut/app/src-tauri/build.rs',
              'openjoincut/app/src-tauri/tauri.conf.json','openjoincut/app/src-tauri/tauri.windows.conf.json',
              'openjoincut/engine-rs/src','openjoincut/engine-rs/native','openjoincut/engine-rs/tests',
-             'openjoincut/engine-rs/Cargo.toml','openjoincut/engine-rs/build.rs','openjoincut/tools/macos-smoke.js']:
+             'openjoincut/engine-rs/Cargo.toml','openjoincut/engine-rs/build.rs','openjoincut/tools/macos-smoke.js',
+             'openjoincut/tools/task-presentation.test.mjs']:
     copy(file)
 for file in ['env.sh','release_env.sh','build_and_run.sh','test_macos.sh','validate_macos.sh','verify_outputs.py',
              'bundle_macos.py','sign_macos.sh','package_macos.sh','collect_distribution_sources.py',

@@ -314,6 +314,7 @@ pub(crate) fn rebuild_if_needed(
     {
         args.extend(["-video_track_timescale".into(), den.to_string()]);
     }
+    crate::direct_concat::preserve_video_tag(&mut args, &info.video, output);
     crate::container::push_muxer(&mut args, output);
     args.extend([
         "-movie_timescale".into(),

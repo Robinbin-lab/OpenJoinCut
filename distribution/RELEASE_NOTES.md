@@ -1,3 +1,21 @@
+# OpenJoinCut 0.3.5 · Build 27
+
+- **软件转码**　新增 H.265 预设，采用 x265 medium、CRF 20。也可以自定义编码参数。
+- **位深和亮度范围**　单文件和批量转码可将 10 位 SDR 4:2:0 素材保留为 10 位 H.265，并正确处理全范围亮度。10 位全范围请选择 x265 软件编码。硬件支持取决于设备。暂不支持 HDR 转码。
+- **播放流畅度**　修复部分视频在软件转码后出现重复显示时间戳的问题。保持原速和原始帧率时，编码沿用输入时间基。检测到异常时会保留暂存文件并提示检查。已有成片如受影响，请从原片重新转码。
+- **Finder 快速查看**　兼容的 H.265 素材均使用 hvc1 标记时，直接拼接到 MP4 或 MOV 会保留该标记。
+
+**安装**　适用于 Apple Silicon Mac，macOS 27.0 或更高版本。下载 DMG 或 ZIP 之一。应用使用本地签名，未经 Apple 公证。首次打开请参阅[安装指南](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md)。
+
+## English
+
+- **Software encoding.** Use the new x265 medium preset at CRF 20 for H.265 output, or choose custom settings.
+- **Bit depth and range.** Single and batch conversion can preserve 10-bit SDR 4:2:0 in HEVC and retain full-range levels. Use software x265 for full-range 10-bit input. Hardware support varies. HDR transcoding is unsupported.
+- **Playback.** Software encoding preserves the input time base at original speed and frame rate to prevent duplicate presentation timestamps on mixed-cadence footage. Detected timing problems flag the output for review. Re-encode affected older exports from their originals.
+- **Finder Quick Look.** Direct joins of compatible hvc1 clips to MP4 or MOV preserve the hvc1 tag.
+
+**Installation.** Apple Silicon, macOS 27.0 or later. Choose the DMG or ZIP. The app is ad-hoc signed and has not been notarized by Apple. See the [installation guide](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md). The corresponding-sources archive includes dependency sources. SHA-256 checksums cover all three downloads.
+
 # OpenJoinCut 0.3.2 · Build24
 
 - **批量转码**的进度和结果页只保留一个滚动条。打开「输出与任务 → 同时处理」可选择 2、3 或 4 路，默认逐个处理。

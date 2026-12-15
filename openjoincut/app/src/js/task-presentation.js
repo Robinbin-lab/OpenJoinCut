@@ -26,7 +26,7 @@ function userFacingError(error, fallback="处理失败，原因未知。请查�
   return fallback;
 }
 function warningText(warning){
- const labels={CHAPTER_REFERENCES_REBUILT:"章节引用已重建",TEMP_CLEANUP_PENDING:"临时文件清理失败",OUTPUT_LARGER_THAN_INPUT:"成片体积大于原素材",FRAME_COUNT_METADATA_MISMATCH:"文件记录的帧数与原素材不同",AVERAGE_FRAME_RATE_DIFFERS:"平均帧率与设置不同",STREAM_DURATION_UNAVAILABLE:"部分轨道缺少时长信息",INPUT_CHAPTER_REFERENCE_ERROR:"原素材章节信息异常",REPAIR_CHAPTER_REFERENCE_ERROR:"修复文件章节信息异常",OUTPUT_CHAPTER_REFERENCE_ERROR:"成片章节信息异常",INPUT_PROBE_ERROR:"读取原素材信息时出现错误",REPAIR_PROBE_ERROR:"读取修复文件信息时出现错误",OUTPUT_PROBE_ERROR:"读取成片信息时出现错误",DIAGNOSTICS_INCOMPLETE:"处理记录不完整",INPUT_DECODE_ERROR:"部分视频数据无法读取",FFMPEG_ERROR_LOG:"处理过程中出现错误",SOURCE_CORRUPTION_SUSPECTED:"发现视频数据异常",FFMPEG_WARNING_LOG:"处理日志包含提示",PROCESS_STAGE_DIAGNOSTIC:"处理过程中出现异常",FFMPEG_REPORTED_DROPS:"处理过程中有丢帧记录",FFMPEG_REPORTED_DUPLICATES:"处理过程中有重复帧记录"};
+ const labels={VIDEO_TIMESTAMP_ANOMALY:"视频时间戳异常",CHAPTER_REFERENCES_REBUILT:"章节引用已重建",TEMP_CLEANUP_PENDING:"临时文件清理失败",OUTPUT_LARGER_THAN_INPUT:"成片体积大于原素材",FRAME_COUNT_METADATA_MISMATCH:"文件记录的帧数与原素材不同",AVERAGE_FRAME_RATE_DIFFERS:"平均帧率与设置不同",STREAM_DURATION_UNAVAILABLE:"部分轨道缺少时长信息",INPUT_CHAPTER_REFERENCE_ERROR:"原素材章节信息异常",REPAIR_CHAPTER_REFERENCE_ERROR:"修复文件章节信息异常",OUTPUT_CHAPTER_REFERENCE_ERROR:"成片章节信息异常",INPUT_PROBE_ERROR:"读取原素材信息时出现错误",REPAIR_PROBE_ERROR:"读取修复文件信息时出现错误",OUTPUT_PROBE_ERROR:"读取成片信息时出现错误",DIAGNOSTICS_INCOMPLETE:"处理记录不完整",INPUT_DECODE_ERROR:"部分视频数据无法读取",FFMPEG_ERROR_LOG:"处理过程中出现错误",SOURCE_CORRUPTION_SUSPECTED:"发现视频数据异常",FFMPEG_WARNING_LOG:"处理日志包含提示",PROCESS_STAGE_DIAGNOSTIC:"处理过程中出现异常",FFMPEG_REPORTED_DROPS:"处理过程中有丢帧记录",FFMPEG_REPORTED_DUPLICATES:"处理过程中有重复帧记录"};
  return labels[warning.code]||warning.message||"处理日志包含提示";
 }
 function timingSummary(reports){
@@ -45,7 +45,7 @@ function batchJobView(job) {
     skipped:job.stage==="preflight_unsupported"?"暂不支持此视频，原因见详情。":/符合目标/.test(job.error||"")?"符合目标规格。":/同名/.test(job.error||"")?"存在同名文件。":"原因见详情。",
     source_damaged:"原视频部分内容无法读取，请更换文件或重新下载。",
     output_invalid:job.diagnostics?.basic_check?.issues?.join("；")||"请查看详情和生成文件。",
-    review_required:"转码时出现异常，请查看详情和生成文件。"
+    review_required:job.diagnostics?.process?.log?.video_timestamp_lines?"文件已暂存，请检查播放是否流畅。":"转码时出现异常，请查看详情和生成文件。"
   };
   const warnings=job.warnings||[];
   return {status,message:messages[job.status]??"无法识别此状态，请查看详情。",warning:[...new Set(warnings.map(warningText))].join("；"),warnings};

@@ -10,6 +10,7 @@
 mod direct_concat;
 pub mod bframes;
 pub mod batch;
+mod transcode_signal;
 pub mod control;
 pub mod diagnostics;
 pub mod output_check;
@@ -507,7 +508,7 @@ where
                             portable[index]=probe::probe(&ffprobe,&selected).map_err(MergeError::Probe)?;
                         }
                     }
-                    let args = direct_concat::command(ffmpeg, &portable, output, &work)?;
+                    let args = direct_concat::command(ffmpeg, &portable, copy_inputs, output, &work)?;
                     run_ffmpeg(ffmpeg, &args, "direct-concat", total, cancel.as_ref(), &mut progress)?;
                     diagnostics = Some(serde_json::json!({"route":"concat-demuxer"}));
                 }

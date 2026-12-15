@@ -12,7 +12,6 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
-    time::Instant,
 };
 struct Fixture {
     root: PathBuf,
@@ -117,7 +116,7 @@ fn ready(f: &Fixture) -> Task {
     t
 }
 #[test]
-fn batch_direct_and_staged_preserve_names_media_and_sources() {
+fn batch_preserves_direct_output_and_rejects_new_staged_requests() {
     let f = fixture("batch-transfer");
     let bytes = std::fs::read(&f.input).unwrap();
     let inputs = vec![Input {
@@ -133,42 +132,29 @@ fn batch_direct_and_staged_preserve_names_media_and_sources() {
         folder: f.output.to_string_lossy().into_owned(),
         ..Default::default()
     };
-    let mut report = Vec::new();
-    let mut outputs = Vec::new();
-    for enabled in [false, true] {
-        let s = Settings {
-            execution: if enabled {
-                exec(&f)
-            } else {
-                Execution::default()
-            },
-            ..direct.clone()
-        };
-        let jobs = batch::plan("ffprobe", &inputs, &s, "20261111_1600").unwrap();
-        let start = Instant::now();
-        let results = batch::run(
-            "ffmpeg",
-            &inputs,
-            &s,
-            &Hardware::cpu(),
-            jobs,
-            &CancelToken::new(),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(results[0].status, "done", "{results:?}");
-        let j = &results[0];
-        assert!(j.output.contains("Original name_H264_20261111_1600"));
-        decode(&j.output);
-        outputs.push(std::fs::read(&j.output).unwrap());
-        report.push(serde_json::json!({"ssd":enabled,"elapsed_ms":start.elapsed().as_millis(),"timings":j.timings_ms}));
-    }
-    assert_eq!(outputs[0], outputs[1], "staging changed encoded bytes");
+    let jobs = batch::plan("ffprobe", &inputs, &direct, "20261111_1600").unwrap();
+    let results = batch::run(
+        "ffmpeg",
+        &inputs,
+        &direct,
+        &Hardware::cpu(),
+        jobs,
+        &CancelToken::new(),
+        |_| {},
+    ).unwrap();
+    let j = &results[0];
+    assert_eq!(j.status, "done", "{results:?}");
+    assert!(j.output.contains("Original name_H264_20261111_1600"));
+    decode(&j.output);
+    let encoded = std::fs::read(&j.output).unwrap();
+    let withdrawn = Settings { execution: exec(&f), ..direct };
+    let err = batch::plan("ffprobe", &inputs, &withdrawn, "20261111_1600").unwrap_err();
+    assert!(err.contains("SSD 中转暂不提供"), "{err}");
+    assert_eq!(std::fs::read_dir(&f.output).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&j.output).unwrap(), encoded);
     assert_eq!(std::fs::read(&f.input).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(&f.work).unwrap().count(), 1);
-    if let Some(p) = std::env::var_os("OPENJOINCUT_BENCHMARK_REPORT") {
-        std::fs::write(p, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-    }
+    assert_eq!(std::fs::read(f.work.join("user-sentinel.txt")).unwrap(), b"keep user files");
     cleanup_fixture(f);
 }
 #[test]
@@ -294,6 +280,7 @@ fn return_failure_retains_complete_media_and_retry_does_not_require_source() {
 fn cancel_copy_and_return_are_distinct_and_do_not_delete_user_files() {
     let f = fixture("cancel-transfer");
     let token = CancelToken::new();
+    let mut interrupted = String::new();
     let result = Task::prepare(
         &exec(&f),
         &[f.input.clone()],
@@ -301,6 +288,7 @@ fn cancel_copy_and_return_are_distinct_and_do_not_delete_user_files() {
         &token,
         |p| {
             if p.stage == "copying" {
+                interrupted = p.recovery;
                 token.cancel()
             }
         },
@@ -309,6 +297,14 @@ fn cancel_copy_and_return_are_distinct_and_do_not_delete_user_files() {
         result,
         Err(openjoincut_engine::MergeError::Cancelled)
     ));
+    // Scope exit must leave an identifiable record for explicit cleanup.
+    assert!(Path::new(&interrupted).is_file());
+    assert!(!staging::is_ready(&interrupted));
+    assert!(!f.output.join("cancel.mp4").exists());
+    let mut partial = Task::resume(&interrupted).unwrap();
+    assert_eq!(partial.record.phase, "copying");
+    partial.cleanup().unwrap();
+    assert!(!Path::new(&interrupted).exists());
     assert_eq!(std::fs::read_dir(&f.work).unwrap().count(), 1);
     let mut t = ready(&f);
     let record = t.record_path();
