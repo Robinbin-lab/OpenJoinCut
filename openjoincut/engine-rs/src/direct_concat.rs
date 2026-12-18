@@ -91,6 +91,14 @@ pub(crate) fn native<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, repair_b
     native_flags(inputs,output,if repair_bframes{1}else{2},cancel,progress)
 }
 
+pub(crate) fn repair_head<F:FnMut(f64)>(input:&MediaInfo,output:&str,cancel:&CancelToken,progress:&mut F)->Result<serde_json::Value,MergeError>{
+    // Compatible copy + verified head only. Never use the flattened-CFR repair.
+    let mut stats=native_flags(std::slice::from_ref(input),output,2|4,Some(cancel),progress)?
+        .ok_or_else(||io("无法保留片头原时间轴，已停止转码"))?;
+    stats["route"]="head_pts_rotation".into();
+    Ok(stats)
+}
+
 pub(crate) fn compatible<F: FnMut(f64)>(inputs:&[MediaInfo],output:&str,repair:bool,cancel:Option<&CancelToken>,progress:&mut F)->Result<Option<serde_json::Value>,MergeError>{
     native_flags(inputs,output,2|i32::from(repair),cancel,progress)
 }

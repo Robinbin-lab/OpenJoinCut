@@ -1,6 +1,6 @@
 [package]
 name = "openjoincut-engine"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Smart video merge engine: copy / hybrid / encode-concat strategies"
 license = "MIT"

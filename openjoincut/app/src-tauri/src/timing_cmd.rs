@@ -6,7 +6,7 @@ struct Key { audio:i32, path: String, bytes: u64, modified: SystemTime }
 static CACHE: OnceLock<Mutex<VecDeque<(Key, TimingReport)>>> = OnceLock::new();
 
 #[tauri::command]
-pub async fn inspect_bframes(paths: Vec<String>, sources:Option<Vec<openjoincut_engine::probe::SourceOptions>>) -> Result<Vec<TimingReport>, String> {
+pub async fn inspect_bframes(paths: Vec<String>, batch: Option<bool>, sources:Option<Vec<openjoincut_engine::probe::SourceOptions>>) -> Result<Vec<TimingReport>, String> {
     let sources=sources.unwrap_or_default();
     if !sources.is_empty() && sources.len()!=paths.len() {return Err("素材设置数量不匹配".into());}
     for source in &sources {source.validate()?;}
@@ -14,7 +14,7 @@ pub async fn inspect_bframes(paths: Vec<String>, sources:Option<Vec<openjoincut_
         let mut cache = CACHE.get_or_init(Default::default).lock().map_err(|_| "检测缓存不可用")?;
         let mut reports = Vec::with_capacity(paths.len());
         for (index,path) in paths.into_iter().enumerate() {
-            let audio=sources.get(index).and_then(|s|s.audio_stream).unwrap_or(-2);
+            let audio=if batch==Some(true){-3}else{sources.get(index).and_then(|s|s.audio_stream).unwrap_or(-2)};
             let result = (|| -> Result<TimingReport, String> {
                 let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
                 let key = Key { audio, path: path.clone(), bytes: metadata.len(), modified: metadata.modified().map_err(|e| e.to_string())? };

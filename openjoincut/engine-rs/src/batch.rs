@@ -80,7 +80,7 @@ fn eligible(info:&MediaInfo,s:&Settings)->bool{
 }
 fn timing(info:&MediaInfo)->Result<crate::bframes::TimingReport,String>{
     // Video inspection must not reject an independently valid audio clock.
-    crate::bframes::inspect_audio(&info.file,-1)
+    crate::bframes::inspect_batch(&info.file)
 }
 fn repair_enabled(s:&Settings)->bool{s.repair_bframes!=Some(false)}
 fn check_timing(report:&crate::bframes::TimingReport,s:&Settings)->Result<(),String>{
@@ -404,9 +404,14 @@ impl BatchRun<'_> {
                 if let Some(t)=transit.as_mut(){t.local_output(&fixed)?;t.local_output(&processing_dir.join("compatible-video.mp4").to_string_lossy())?;}else if let Some(stage)=stage.as_mut(){stage.register_file("timing.mov")?;stage.register_file("compatible-video.mp4")?;}
                 let mut source=info.clone();if settings.audio_mode=="none"{source.audio=None;source.audio_index=None;}
                 let options=crate::MergeOptions{mode:crate::Mode::Copy,repair_bframes:true,repair_policy:crate::RepairPolicy::Lossless,cancel:Some(cancel.clone()),..Default::default()};
-                let diagnostics=crate::compatibility::repair(ffmpeg,&source,&fixed,&processing_dir,&options,|p|{
+                let mut on_repair=|p:f64|{
                     j.progress=(repair_share*p*100.).clamp(0.,99.);emit(j);
-                })?;
+                };
+                let diagnostics=if report.reason=="head_pts_rotation" {
+                    crate::direct_concat::repair_head(&source,&fixed,cancel,&mut on_repair)?
+                } else {
+                    crate::compatibility::repair(ffmpeg,&source,&fixed,&processing_dir,&options,&mut on_repair)?
+                };
                 timing_repair=Some(diagnostics.clone());j.diagnostics.as_mut().unwrap().timing_repair=timing_repair.clone();
                 j.timings_ms.insert("repair".into(),repair_started.take().unwrap().elapsed().as_millis() as u64);
                 if diagnostics["repaired_timestamp_files"].as_u64()!=Some(1) || diagnostics["requires_encoding"].as_bool()==Some(true){return Err(io("修复结果未通过无损检查，未开始转码"));}
@@ -484,7 +489,7 @@ fn quarantine_status(job:&Job)->Option<&'static str>{
 }
 fn validate_output(ffmpeg:&str,j:&mut Job,e:&crate::output_check::Expected,path:&str,mut emit:impl FnMut(&Job))->Result<(),MergeError>{
  let start=std::time::Instant::now();let checked=crate::output_check::inspect(&probe::ffprobe_from_ffmpeg(ffmpeg),path,e);
- let d=j.diagnostics.get_or_insert_with(Default::default);d.source_integrity=if d.source_damaged(){"damaged_observed"}else if d.process_input_origin=="intermediate"&&d.process.log.input_decode_error_lines>0{"unknown_intermediate_error"}else{"not_observed"}.into();
+ let d=j.diagnostics.get_or_insert_with(Default::default);d.source_integrity=if d.source_damaged(){"damaged_observed"}else if d.process_input_origin=="intermediate"&&d.process.log.input_decode_error_lines>0{"unknown_intermediate_error"}else if d.process.log.h264_reference_lines>0{"reference_anomaly_unconfirmed"}else{"not_observed"}.into();
  match checked{Ok((c,out,log))=>{d.output_probe=log;d.check_metadata(out.container_video_frames,e.compare_frame_counts);d.basic_checks_passed=c.status=="passed";d.basic_check=Some(c);},Err(err)=>{d.basic_checks_passed=false;d.basic_check=Some(crate::output_check::Check{status:"failed".into(),issues:vec![err.to_string()],..Default::default()});}}
  j.timings_ms.insert("output_check".into(),start.elapsed().as_millis() as u64);j.warnings=j.diagnostics.as_ref().unwrap().warnings();if let Some(c)=&j.diagnostics.as_ref().unwrap().basic_check{j.warnings.extend(c.warnings.clone());}emit(j);Ok(())
 }
@@ -498,6 +503,8 @@ fn finish_direct(ffmpeg:&str,j:&mut Job,e:&crate::output_check::Expected,cancel:
             "output_invalid"=>format!("成片基础检查失败，已隔离；不允许仅重试保存绕过校验：{}",j.diagnostics.as_ref().unwrap().basic_check.as_ref().map(|c|c.issues.join("；")).unwrap_or_default()),
             _ if j.diagnostics.as_ref().is_some_and(|d| d.process.log.video_timestamp_lines > 0) =>
                 "视频时间戳异常，文件已暂存。请检查播放是否流畅。".into(),
+            _ if j.diagnostics.as_ref().is_some_and(|d| d.process.log.h264_reference_lines > 0) =>
+                "H.264 参考帧异常，成片已隔离。请检查画面。".into(),
             _=>"诊断或帧数元数据存在待复核差异，成片已隔离；尚未确认实际丢帧".into(),
         };emit(j);return Ok(bytes);
     }

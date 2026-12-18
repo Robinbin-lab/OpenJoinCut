@@ -21,6 +21,8 @@ pub struct TimingReport {
 pub fn inspect(path: &str) -> Result<TimingReport, String> {
     inspect_audio(path, -2)
 }
+/// Independent transcodes also recognize a rotated first reference interval.
+pub fn inspect_batch(path:&str)->Result<TimingReport,String>{inspect_audio(path,-3)}
 /// -2 follows the first audio stream; -1 inspects video without audio.
 pub fn inspect_audio(path: &str, audio_index: i32) -> Result<TimingReport, String> {
     #[cfg(target_os = "macos")]

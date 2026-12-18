@@ -268,7 +268,7 @@ async function refreshBatchTiming(force=false){
   const paths=files.map(f=>f.path),version=++batchTimingVersion;
   batchTimingLoading=true;paintBatchTiming();
   const request=(async()=>{
-    try{const reports=await invoke("inspect_bframes",{paths,sources:paths.map(()=>({audio_stream:-1}))});if(version===batchTimingVersion&&key===batchTimingSourceKey())batchTimingReports=reports;}
+    try{const reports=await invoke("inspect_bframes",{paths,batch:true,sources:paths.map(()=>({audio_stream:-1}))});if(version===batchTimingVersion&&key===batchTimingSourceKey())batchTimingReports=reports;}
     catch(error){if(version===batchTimingVersion)batchTimingReports=paths.map(path=>({path,status:"error",reason:String(error),anomaly:false}));}
     finally{if(version===batchTimingVersion){batchTimingLoading=false;batchTimingRequest=null;paintBatchTiming();}}
   })();batchTimingRequest=request;return request;

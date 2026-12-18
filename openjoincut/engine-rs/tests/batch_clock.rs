@@ -176,3 +176,31 @@ fn first_five_seconds_do_not_set_the_clock_for_the_rest_of_the_stream() {
     assert_eq!(times_in, times(&j.output));
     assert_eq!(j.diagnostics.unwrap().process.log.video_timestamp_lines, 0);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn first_anchor_rotation_reuses_original_pts_and_rejects_ambiguous_slots() {
+    let d = dir();
+    let clean = d.join("clean.mp4");
+    let source = d.join("rotated.mp4");
+    let bad = d.join("repeated.mp4");
+    assert!(Command::new("ffmpeg").args(["-v","error","-n","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=4","-c:v","libx264","-x264-params","b-adapt=0:bframes=3:scenecut=0","-video_track_timescale","30000"]).arg(&clean).status().unwrap().success());
+    for (path, pts) in [(&source,"if(eq(N,1),1000,if(between(N,2,4),PTS+1000,PTS))"),
+                        (&bad,"if(eq(N,1),1000,PTS)")] {
+        assert!(Command::new("ffmpeg").args(["-v","error","-n","-i"]).arg(&clean)
+            .args(["-c","copy","-bsf:v",&format!("setts=pts='{pts}'"),"-video_track_timescale","30000"])
+            .arg(path).status().unwrap().success());
+    }
+    let inspect=|p:&Path|openjoincut_engine::bframes::inspect_batch(p.to_str().unwrap()).unwrap();
+    assert_ne!(inspect(&clean).reason,"head_pts_rotation");
+    assert_ne!(inspect(&bad).reason,"head_pts_rotation");
+    assert_eq!(inspect(&source).reason,"head_pts_rotation");
+    let input=Input{path:source.to_string_lossy().into(),source:Default::default()};
+    let before=fs::read(&source).unwrap();
+    let jobs=run(&d,"ffmpeg",&[input]);
+    let j=&jobs[0];
+    assert_eq!(j.status,"done","{}",j.error);
+    assert!(j.repair_applied);
+    assert_eq!(times(&j.output),times(clean.to_str().unwrap()));
+    assert_eq!(fs::read(&source).unwrap(),before);
+}

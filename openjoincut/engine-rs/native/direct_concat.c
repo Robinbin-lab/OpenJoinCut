@@ -40,6 +40,8 @@ typedef struct {
     OTFrame *clock;
     int64_t clock_count, clock_capacity, decode_preroll, hidden_packets, flat_groups, valid_groups;
     int use_plan, clock_changes;
+    int check_prefix, prefix_len;
+    OTFrame prefix[16];
 } Input;
 static int interrupt_io(void *arg) {
     Interrupt *i = arg;
@@ -205,6 +207,11 @@ static int inspect_timing(Input *i, TimingCheck *check) {
                 if (displays[k] == display)
                     poc_valid = 0;
             displays[n] = display;
+            if (i->check_prefix && n<16) {
+                i->prefix[n]=(OTFrame){.pts=packet->pts,.dts=packet->dts,.duration=packet->duration,
+                    .pos=packet->pos,.display=display,.flags=((packet->flags&AV_PKT_FLAG_KEY)?OT_KEY:0) |
+                    ((packet->flags&(AV_PKT_FLAG_DISCARD|AV_PKT_FLAG_CORRUPT))?OT_DISCARD:0)};
+            }
             check->reordered += previous_display >= 0 && display < previous_display;
             previous_display = display;
             check->sampled++;
@@ -253,7 +260,13 @@ static int inspect_timing(Input *i, TimingCheck *check) {
         i->first_video_dts = timestamps[0];
     check->anomaly =
         check->sampled >= 16 && check->b_frames > 0 && check->reordered > 0 && check->equal == check->sampled;
-    if (check->sampled < 16)
+    if (i->check_prefix && !check->anomaly && progressive && poc_valid && check->b_frames &&
+        check->reordered && check->sampled>=16 && v->start_time==i->prefix[0].pts &&
+        (i->prefix_len=ot_head_rotation(i->prefix,16))>0) {
+        check->anomaly=check->repairable=1;
+        check->status="repairable";
+        check->reason="head_pts_rotation";
+    } else if (check->sampled < 16)
         check->reason = "short_sample";
     else if (!check->anomaly) {
         check->status = "no_issue";
@@ -390,7 +403,7 @@ static int inspect_audio_clock(Input *i, char *detail, size_t detail_size) {
 }
 int ob_inspect_bframes(const char *path, int audio_index, char *report, size_t report_size, char *error, size_t error_size) {
     // Video inspection must not reject a separately valid audio encoding/clock.
-    Input input = {.compatible = 1};
+    Input input = {.compatible = 1, .check_prefix = audio_index == -3};
     Interrupt intr = {inspection_control, NULL};
     TimingCheck check;
     int ret = open_input(&input, path, audio_index, &intr);
@@ -560,6 +573,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         source_index = j;
         Input *i = &inputs[j];
         i->compatible = !!(repair_bframes & 2);
+        i->check_prefix = repair_bframes == 6 && count == 1;
         if ((ret = open_input(i, paths[j], audio_indices[j], &intr)) < 0)
             goto done;
         AVStream *v = i->f->streams[i->v], *a = i->a >= 0 ? i->f->streams[i->a] : NULL;
@@ -610,6 +624,16 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         TimingCheck check;
         if ((ret = inspect_timing(i, &check)) < 0)
             goto done;
+        if (repair_bframes & 4) {
+            if (!i->prefix_len || i->frames<=0 || v->time_base.num!=1 ||
+                v->time_base.den>1000000 || (a && (a->time_base.num!=1 || a->time_base.den>1000000))) {
+                failure_kind="video_timing"; phase="head presentation slots unavailable or changed";
+                ret=AVERROR_INVALIDDATA; goto done;
+            }
+            // Keep both streams on the source epoch. Only the verified head changes.
+            i->origin=0;
+            repaired++;
+        }
         detected += check.anomaly;
         i->repair = (repair_bframes & 1) && check.repairable;
         // A known unsafe pattern must never be silently reported as repaired.
@@ -695,7 +719,7 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
     const char *filter_name = sv->codecpar->codec_id == AV_CODEC_ID_H264   ? "h264_metadata"
                               : sv->codecpar->codec_id == AV_CODEC_ID_HEVC ? "hevc_metadata"
                                                                            : NULL;
-    if (filter_name) {
+    if (filter_name && !first->prefix_len) {
         const AVBitStreamFilter *filter = av_bsf_get_by_name(filter_name);
         if (!filter) {
             ret = AVERROR_BSF_NOT_FOUND;
@@ -904,6 +928,16 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
                     }
                     if(!i->use_plan)packet->flags &= ~AV_PKT_FLAG_DISCARD;
                 } else {
+                    if (n<i->prefix_len) {
+                        OTFrame *row=&i->prefix[n];
+                        if (packet->pts!=row->pts || packet->dts!=row->dts ||
+                            packet->duration!=row->duration || packet->pos!=row->pos ||
+                            (packet->flags&AV_PKT_FLAG_DISCARD)) {
+                            failure_kind="source_changed"; phase="head changed during repair";
+                            ret=AVERROR_INVALIDDATA; break;
+                        }
+                        packet->pts=row->out_pts;
+                    }
                     int64_t origin = v->start_time == AV_NOPTS_VALUE ? 0 : v->start_time;
                     if (packet->pts == AV_NOPTS_VALUE || packet->dts == AV_NOPTS_VALUE) {
                         ret = AVERROR_INVALIDDATA;
@@ -1018,6 +1052,9 @@ int ob_direct_concat(int count, const char **paths, const int *audio_indices, co
         }
         if (ret == AVERROR_EOF)
             ret = 0;
+        if (!ret && i->prefix_len && (n != i->frames || (a && i->audio_frames>0 && written_a!=i->audio_frames))) {
+            failure_kind="source_changed"; phase="packet count changed during head repair"; ret=AVERROR_INVALIDDATA;
+        }
         if (!ret && i->repair && (n != i->frames || (a && an != i->audio_frames)))
             ret = AVERROR_INVALIDDATA;
         if (!ret && i->repair && i->compatible && a && written_audio_end != i->audio_end) {

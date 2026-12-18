@@ -1,3 +1,21 @@
+# OpenJoinCut 0.3.6 · Build 28
+
+- **批量转码**　修复保留 16 条未完成或异常记录后无法提交新任务的问题。旧记录继续保留，新任务分别保存进度。重启后可按原任务编号继续。
+- **片头时间轴**　修复部分 H.264 视频片头参考帧与显示时间错配的问题。自动修复只调整可以确认顺序的时间戳。此前受影响的成片需要从原片重新转码。
+- **异常提示**　检测到 H.264 参考帧异常时，保留成片供检查，并在详情中标明解码阶段。
+- **Agent / CLI**　大型任务列表可返回摘要。若 `summary_only` 为 `true`，用 `status --task <ID>` 查看单项详情。
+
+适用于 Apple Silicon Mac，macOS 27.0 或更高版本。下载 DMG 或 ZIP 之一。应用使用本地签名，未经 Apple 公证。详见[安装指南](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md)。
+
+## English
+
+- **Batch conversion** now accepts new jobs even when 16 or more previous tasks need attention. Existing records are preserved. Each new task saves its own progress and can be resumed by ID after a restart.
+- **Playback timing** now corrects a misplaced reference frame timestamp at the start of certain H.264 videos when the picture order can be confirmed. Re-encode affected exports from the original files.
+- **Diagnostics** flag H.264 reference frame issues and retain the output for review. Details identify the decoding stage.
+- **Agent / CLI** may return a compact index for large histories. When `summary_only` is `true`, use `status --task <ID>` for details.
+
+Requires Apple Silicon and macOS 27.0 or later. Choose the DMG or ZIP. The app is ad-hoc signed and has not been notarized by Apple. See the [installation guide](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md).
+
 # OpenJoinCut 0.3.5 · Build 27
 
 - **软件转码**　新增 H.265 预设，采用 x265 medium、CRF 20。也可以自定义编码参数。

@@ -61,17 +61,78 @@ pub struct Control {
 fn journal() -> std::path::PathBuf {
     crate::presets::config_dir().join("agent-tasks.json")
 }
-fn save(c: &Control) -> Result<(), String> {
+// The original monolithic journal remains read-only. A task checkpoint
+// replaces only the same task ID, never a different recovery or receipt.
+fn checkpoint_name(id: &str) -> String {
+    format!("{}.json", control::fingerprint(&id))
+}
+fn load_store(path: &std::path::Path) -> std::io::Result<Store> {
+    use std::io::{Error, ErrorKind};
+    let mut store = match control::read_record::<Store>(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == ErrorKind::NotFound => Store::default(),
+        Err(e) => return Err(e),
+    };
+    let dir = path.with_file_name("agent-checkpoints");
+    if dir.is_symlink() { return Err(Error::other("任务目录不能是符号链接")); }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(store),
+        Err(e) => return Err(e),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let p = entry.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") { continue; }
+        let t: Task = control::read_record(&p)?;
+        if t.id.is_empty() || entry.file_name() != std::ffi::OsStr::new(&checkpoint_name(&t.id)) {
+            return Err(Error::other("任务编号与记录文件不符"));
+        }
+        records.push(t);
+    }
+    records.sort_by_key(|t| t.started_at_ms);
+    let mut by_id = std::collections::HashMap::new();
+    for (n, t) in store.tasks.iter().enumerate() {
+        if by_id.insert(t.id.clone(), n).is_some() {return Err(Error::other("历史任务编号重复"));}
+    }
+    for t in records {
+        if let Some(&n) = by_id.get(&t.id) {
+            let old = &store.tasks[n];
+            if old.request_id != t.request_id || fingerprint(&old.inputs,&old.settings) != fingerprint(&t.inputs,&t.settings) {
+                return Err(Error::other("任务快照与历史记录冲突"));
+            }
+            store.tasks[n] = t;
+        } else {
+            store.tasks.push(t);
+        }
+    }
+    for t in &store.tasks {
+        if !t.request_id.is_empty() {
+            let r = store.receipts.entry(t.request_id.clone()).or_insert_with(|| Receipt {
+                id:t.id.clone(),fingerprint:fingerprint(&t.inputs,&t.settings)
+            });
+            if r.id != t.id {return Err(Error::other("请求编号对应多个任务"));}
+        }
+    }
+    Ok(store)
+}
+fn save(c: &Control, id: &str) -> Result<(), String> {
     let _write = c.persistence.lock().unwrap();
     if let Some(e) = c.load_error.lock().unwrap().as_ref() {
         return Err(e.clone());
     }
-    let snapshot = c.store.lock().map_err(|_| "任务记录锁失效")?.clone();
+    let snapshot = c.store.lock().map_err(|_| "任务记录锁失效")?.tasks.iter()
+        .find(|t| t.id == id).cloned().ok_or("找不到待保存任务")?;
     control::private_dir(journal().parent().unwrap()).map_err(|e| e.to_string())?;
-    control::write_json(&journal(), &snapshot).map_err(|e| e.to_string())
+    let dir = journal().with_file_name("agent-checkpoints");
+    control::private_dir(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(checkpoint_name(id));
+    if path.is_symlink() { return Err("任务记录不能是符号链接".into()); }
+    control::write_json(&path, &snapshot).map_err(|e| e.to_string())
 }
-fn save_or_stop(app: &AppHandle, c: &Control) {
-    if let Err(e) = save(c) {
+fn save_or_stop(app: &AppHandle, c: &Control, id: &str) {
+    if let Err(e) = save(c, id) {
         *c.persistence_error.lock().unwrap() = Some(e.clone());
         let message = format!("任务恢复记录保存失败，已请求停止；现有成片仍保留：{e}");
         {
@@ -164,9 +225,8 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if state.agent.instance.lock().unwrap().is_empty() {
         *state.agent.instance.lock().unwrap() = format!("instance-{}", control::nonce());
     }
-    let restored = match control::read_json::<Store>(&journal()) {
+    let restored = match load_store(&journal()) {
         Ok(s) => Some(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             *state.agent.load_error.lock().unwrap() =
                 Some(format!("恢复记录无法读取，未覆盖原记录：{e}"));
@@ -192,6 +252,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
             }
         }
         let mut store = state.agent.store.lock().unwrap();
+        store.last_error = s.last_error;
         store.receipts.extend(s.receipts);
         for t in s.tasks {
             if !t.request_id.is_empty() {
@@ -365,8 +426,14 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
         "status" => {
             let s = c.store.lock().unwrap();
             if r.task_id.is_empty() {
+                // Large histories return a complete index. status --task retains all details.
+                let indexed = s.tasks.len() > 32 || s.tasks.iter().map(|t| t.jobs.len()).sum::<usize>() > 2048;
+                let tasks: Vec<_> = s.tasks.iter().map(|t| if indexed {
+                    serde_json::json!({"id":t.id,"state":t.state,"request_id":t.request_id,
+                        "overall":t.overall,"result_code":t.result_code,"job_count":t.jobs.len(),"origin":t.origin})
+                } else { serde_json::json!(t) }).collect();
                 Response::ok(
-                    serde_json::json!({"enabled":true,"initialized":c.ready.load(Ordering::SeqCst),"journal_error":c.load_error.lock().unwrap().clone().or_else(||c.persistence_error.lock().unwrap().clone()),"tasks":s.tasks,"last_error":s.last_error}),
+                    serde_json::json!({"enabled":true,"summary_only":indexed,"initialized":c.ready.load(Ordering::SeqCst),"journal_error":c.load_error.lock().unwrap().clone().or_else(||c.persistence_error.lock().unwrap().clone()),"tasks":tasks,"last_error":s.last_error}),
                 )
             } else {
                 match s.tasks.iter().find(|t| t.id == r.task_id) {
@@ -553,18 +620,6 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
             };
             {
                 let mut s = c.store.lock().unwrap();
-                if s.tasks.len() >= 16 {
-                    if let Some(i) = s.tasks.iter().position(|t| t.state == "done") {
-                        s.tasks.remove(i);
-                    } else {
-                        return error(
-                            app,
-                            75,
-                            "TASK_LIMIT",
-                            "已有 16 项待处理或待恢复任务，请先完成现有任务，未删除任何恢复记录",
-                        );
-                    }
-                }
                 s.receipts.insert(
                     task.request_id.clone(),
                     Receipt {
@@ -651,7 +706,7 @@ fn launch(
             let snapshot = task.clone();
             drop(store);
             drop(slot);
-            save_or_stop(app, c);
+            save_or_stop(app, c, id);
             emit(app, &snapshot);
             return Ok(snapshot);
         }
@@ -693,7 +748,7 @@ fn launch(
     let op = operation.to_string();
     drop(store);
     drop(slot);
-    if let Err(e) = save(c) {
+    if let Err(e) = save(c, id) {
         *c.persistence_error.lock().unwrap() = Some(e.clone());
         {
             let mut store = c.store.lock().unwrap();
@@ -810,7 +865,7 @@ fn launch(
         }
         let snap = t.clone();
         drop(s);
-        save_or_stop(&app, &state.agent);
+        save_or_stop(&app, &state.agent, &id);
         emit(&app, &snap);
     });
     Ok(snapshot)
@@ -828,7 +883,7 @@ fn update_job(app: &AppHandle, id: &str, job: Job, overall: Option<f64>) {
         t.elapsed_ms = ((control::nonce() / 1000000) as u64).saturating_sub(t.started_at_ms);
         let snap = t.clone();
         drop(s);
-        save_or_stop(&app, &state.agent);
+        save_or_stop(&app, &state.agent, &id);
         emit(app, &snap);
     }
 }
@@ -874,11 +929,6 @@ pub async fn gui_run(
                 }
                 t.jobs = all_jobs.unwrap_or(jobs);
             } else {
-                if s.tasks.len() >= 16 {
-                    if let Some(i) = s.tasks.iter().position(|t| t.state == "done") {
-                        s.tasks.remove(i);
-                    }
-                }
                 s.tasks.push(Task {
                     id: id.clone(),
                     request_id: String::new(),
@@ -969,7 +1019,7 @@ pub fn gui_saved(app: &AppHandle, old: &Job, updated: Job, finished: bool) {
         }
         let snap = t.clone();
         drop(s);
-        save_or_stop(&app, &state.agent);
+        save_or_stop(&app, &state.agent, &id);
         emit(app, &snap);
     }
 }
@@ -1008,7 +1058,7 @@ pub fn gui_save_session(
     };
     s.tasks.push(task.clone());
     drop(s);
-    save_or_stop(&app, &state.agent);
+    save_or_stop(app, &state.agent, &task.id);
     emit(app, &task);
 }
 
@@ -1043,5 +1093,48 @@ mod tests {
         assert_eq!(restored.receipts["stable-request"].id, "task-one");
         let legacy: Store = serde_json::from_str("{\"tasks\":[]}").unwrap();
         assert!(legacy.receipts.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    #[test]
+    fn legacy_history_plus_checkpoints_round_trip_and_fail_closed() {
+        let root=std::env::temp_dir().join(format!("ojc-journal-{}",control::nonce()));
+        let path=root.join("agent-tasks.json");
+        let dir=root.join("agent-checkpoints");
+        control::private_dir(&dir).unwrap();
+        let mut s=Store::default();
+        for i in 0..16 {
+            s.tasks.push(Task{id:format!("old-{i}"),request_id:format!("req-{i}"),fingerprint:String::new(),
+                inputs:vec![],jobs:vec![],settings:Settings::default(),overall:0.,error:"x".repeat(2*1024*1024),
+                origin:"cli".into(),state:["failed","attention_required","stopped","cleanup_pending"][i%4].into(),
+                started_at_ms:0,elapsed_ms:0,result_code:0,replace_revision:None});
+        }
+        control::write_json(&path,&s).unwrap();
+        assert!(control::read_json::<Store>(&path).is_err());
+        let mut t=s.tasks[1].clone();
+        t.error.clear();
+        let updated=dir.join(checkpoint_name(&t.id));
+        control::write_json(&updated,&t).unwrap();
+        t.id="new".into();t.request_id="new-req".into();
+        let new=dir.join(checkpoint_name(&t.id));
+        control::write_json(&new,&t).unwrap();
+        drop(s);
+        let loaded=load_store(&path).unwrap();
+        assert_eq!(loaded.tasks.len(),17);
+        assert_eq!(loaded.tasks[1].error,"");
+        assert_eq!(loaded.receipts["new-req"].id,"new");
+        assert_eq!(loaded.receipts["req-1"].id,"old-1");
+        drop(loaded);
+        t.request_id="req-1".into();
+        control::write_json(&new,&t).unwrap();
+        assert!(load_store(&path).is_err());
+        std::fs::write(&new,b"{").unwrap();
+        assert!(load_store(&path).is_err());
+        for p in [path,updated,new] {std::fs::remove_file(p).unwrap();}
+        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }

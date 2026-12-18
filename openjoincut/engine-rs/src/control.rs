@@ -122,6 +122,15 @@ pub fn nonce() -> u128 {
         .unwrap_or_default()
         .as_nanos()
 }
+/// Private app-generated files can contain many independent job diagnostics.
+/// Stream from disk. The untrusted request channel keeps its size limits.
+pub fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("任务记录必须是普通文件"));
+    }
+    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    Ok(serde_json::from_reader(reader)?)
+}
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
     if path.is_symlink() {
         return Err(std::io::Error::other("拒绝符号链接请求"));
@@ -201,7 +210,7 @@ pub fn call(config: &Path, req: &Request, timeout: std::time::Duration) -> Respo
     while start.elapsed() < timeout {
         if output.is_file() {
             let result =
-                read_json(&output).unwrap_or_else(|e| Response::error(74, "IPC_IO", e.to_string()));
+                read_record(&output).unwrap_or_else(|e| Response::error(74, "IPC_IO", e.to_string()));
             let _ = std::fs::remove_file(output);
             return result;
         }

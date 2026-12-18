@@ -74,7 +74,7 @@ Use **Save Project (保存工程)** to keep the clip order, selected ranges, aud
 
 Requires **Apple Silicon and macOS 27.0 or later**. The interface is in Simplified Chinese. Open the DMG or extract the ZIP, then drag OpenJoinCut into Applications. The app includes FFmpeg and libmpv.
 
-Version **0.3.5** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
+Version **0.3.6** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
 
 ## Run batches with an agent or script
 

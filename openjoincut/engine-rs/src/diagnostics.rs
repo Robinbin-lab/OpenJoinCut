@@ -52,6 +52,9 @@ pub struct LogSummary {
     /// Encoder/muxer observations, never a count of proven duplicate pictures.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub video_timestamp_lines: u64,
+    /// Decoder reference-list observation, not proof of lost input data.
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub h264_reference_lines: u64,
     pub suspected_corruption_lines: u64,
     pub chapter_reference_error_lines: u64,
     pub issue_examples: Vec<String>,
@@ -84,7 +87,10 @@ impl LogSummary {
             .iter().any(|pattern| lower.contains(pattern))
             || (lower.contains("[dec:") && lower.contains("invalid data found when processing input")));
         let chapter_error = !filename_summary && lower.contains("referenced qt chapter track not found");
-        let error = input_error || chapter_error || (level_line && severity.is_some_and(|(_,level)|["[error]","[fatal]","[panic]"].contains(&level)));
+        let mmco = !filename_summary && lower.starts_with("[h264 @ ")
+            && body.starts_with("mmco: unref short failure");
+        self.h264_reference_lines += u64::from(mmco);
+        let error = mmco || input_error || chapter_error || (level_line && severity.is_some_and(|(_,level)|["[error]","[fatal]","[panic]"].contains(&level)));
         let suspected_corruption = !filename_summary && ["corrupt decoded frame", "packet corrupt", "missing reference picture", "concealing "].iter().any(|p|lower.contains(p));
         let warning = !filename_summary && ((level_line && severity.is_some_and(|(_,level)|level=="[warning]")) || ["corrupt decoded frame", "packet corrupt",
             "non-monotonous dts", "non-monotonic dts", "missing reference picture", "concealing "]
@@ -208,7 +214,13 @@ impl TranscodeDiagnostics {
         if log.input_decode_error_lines > 0 {
             add("INPUT_DECODE_ERROR", "输入解码或码流解析报告错误；容错转码可能跳过无法解码的内容，不代表编码器新增丢帧。");
         }
-        if log.error_lines > log.input_decode_error_lines {
+        if log.h264_reference_lines > 0 {
+            let label = match self.process_input_origin.as_str() {
+                "original" => "原视频", "intermediate" => "中间文件", _ => "输入视频",
+            };
+            add("H264_REFERENCE_ANOMALY", &format!("{label}解码时出现 H.264 参考帧异常，共 {} 条记录。请检查画面。", log.h264_reference_lines));
+        }
+        if log.error_lines > log.input_decode_error_lines + log.h264_reference_lines {
             add("FFMPEG_ERROR_LOG", "处理进程返回成功，但日志包含错误；请查看本地诊断摘要。");
         }
         if log.suspected_corruption_lines > 0 {
@@ -484,4 +496,26 @@ mod transcode_clock_tests {
         log.observe("[vost#0:0/libx265 @ 0] [warning] Non-strictly-monotonic PTS");
         assert_eq!(log.video_timestamp_lines, 2);
     }
+}
+
+#[test]
+fn h264_reference_issue_is_not_a_damage_verdict_or_success() {
+    let mut run = RunDiagnostics::default();
+    run.log.capture_complete = true;
+    run.progress.end_reported = true;
+    run.exit_code = Some(0);
+    run.log.observe("[info] Input #0, from 'mmco: unref short failure.mp4'");
+    assert_eq!(run.log.h264_reference_lines,0);
+    run.log.observe("[h264 @ 0xabc] [error] mmco: unref short failure");
+    let mut d=TranscodeDiagnostics::started(run,Some(120));
+    d.process_input_origin="original".into();
+    d.basic_checks_passed=true;
+    d.check_metadata(Some(120),true);
+    assert!(d.needs_review() && !d.source_damaged());
+    assert!(d.warnings().iter().any(|w| w.code=="H264_REFERENCE_ANOMALY" && w.message.contains("原视频")));
+    d.process_input_origin="intermediate".into();
+    assert!(d.warnings().iter().any(|w| w.message.contains("中间文件")));
+    d.process_input_origin="original".into();
+    d.process.log.observe("[h264 @ 0xabc] [error] Invalid NAL unit size");
+    assert!(d.source_damaged());
 }
