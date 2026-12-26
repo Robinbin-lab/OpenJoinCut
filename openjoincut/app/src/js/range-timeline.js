@@ -14,8 +14,7 @@ function paintRangeHandles(){
   }
   $('rangeBand').style.left=`${a}px`;$('rangeBand').style.width=`${Math.max(0,b-a)}px`;
   $('rangeZoomLabel').textContent=`${rangeZoom}×`;
-  $('rangeZoomOut').disabled=busy||rangeZoom<=1;$('rangeZoomIn').disabled=busy||rangeZoom>=32;$('rangeShowAll').disabled=busy;
-  $('rangeView').textContent=rangeZoom===1?'拖动两端标记，再添加区间':`${fmtTC(low)} — ${fmtTC(high)} · 拖动后添加区间`;
+  $('rangeZoomOut').disabled=busy||rangeZoom<=1;$('rangeZoomIn').disabled=busy||rangeZoom>=32;$('rangeShowAll').disabled=busy||rangeZoom===1;
 }
 function setRangeBoundary(which,time){
   const total=files[0]?.duration||0,frame=1/(files[0]?.video?.fps||30);

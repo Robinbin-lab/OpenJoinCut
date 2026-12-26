@@ -17,6 +17,7 @@ function userFacingError(error, fallback="处理失败，原因未知。请查�
 
   if(/输出文件名过长/.test(text))return "输出文件名过长，请缩短后重试。";
   if(/输出文件.*变化|无法安全替换/.test(text))return "输出文件已变化，成片已保留。请使用新的文件名。";
+  if(/Mac 无法预览成片|成片缺少 Mac 快速预览|无法确定成片的预览位置/.test(text))return "成片未通过 Mac 快速预览检查，已暂存。请尝试 H.264 编码。";
   if(/章节封装失败/.test(text))return "视频处理已结束，但章节封装失败。成片暂存在工作目录，请查看错误详情。";
   if(/No space left on device|空间不足|剩余空间不足/i.test(text))return "磁盘空间不足，请释放空间或更换输出目录。";
   if(/Permission denied|Read-only file system|只读文件系统|没有写入权限/i.test(text))return "输出目录不可写，请检查权限或更换目录。";

@@ -58,24 +58,11 @@
       <span class="spacer"></span>
       <span class="total" id="listTotal"></span>
     </div>
-    <div class="edit-method hide" id="editMethod">
-      <div class="edit-method-row">
-        <span>剪切方式</span>
-        <div class="edit-method-options" role="group" aria-label="剪切方式">
-          <button type="button" id="editCut" aria-pressed="true" aria-describedby="editMethodHint">截取</button>
-          <button type="button" id="editSplit" aria-pressed="false" aria-describedby="editMethodHint">分割</button>
-        </div>
-      </div>
-      <p id="editMethodHint">选取需要的区间，导出一个视频</p>
-    </div>
     <div class="grid" id="grid"></div>
     <div class="listfoot">
       <button type="button" class="nav" id="btnSelAll" title="选择第一个素材">☰</button>
       <button type="button" class="nav" id="btnClearAll" title="关闭所有文件 (F4)">🗑</button>
       <span class="spacer"></span>
-      <button class="addseg hide" id="btnAddSeg">添加分段</button>
-      <button class="addseg hide" id="btnSegWhole" title="把整段视频作为一个分段">整段</button>
-      <button class="addseg hide" id="btnSegClear" title="清空所有分段">清空</button>
       <button type="button" class="nav" id="movePrev" title="将选中素材向前移动"></button>
       <button type="button" class="nav" id="moveNext" title="将选中素材向后移动"></button>
       <button type="button" class="nav hide" id="navPrev" title="上一个素材">‹</button>
@@ -137,13 +124,36 @@
       <output class="seek-tip hide" id="seekTip" aria-hidden="true"></output>
     </div>
 
-    <div class="range-tools hide" id="rangeTools"><span id="rangeView">拖动两端标记选择区间</span><span class="spacer"></span><button type="button" class="btn-mini" id="rangeZoomOut" aria-label="缩小时间轴">−</button><span id="rangeZoomLabel">1×</span><button type="button" class="btn-mini" id="rangeZoomIn" aria-label="放大时间轴">＋</button><button type="button" class="btn-mini" id="rangeShowAll">全片</button></div>
-    <div class="cut-range hide" id="cutRange">
-      <label for="markInInput">入点</label><input type="text" id="markInInput" placeholder="00:00:00.000" inputmode="decimal" aria-label="截取入点，秒或时分秒">
-      <label for="markOutInput">出点</label><input type="text" id="markOutInput" placeholder="视频结尾" inputmode="decimal" aria-label="截取出点，秒或时分秒">
-      <span id="rangeHint" role="status">标记入／出点后添加区间</span>
+    <div class="edit-method hide" id="editMethod">
+      <div class="edit-method-options" role="group" aria-label="剪切方式">
+        <button type="button" id="editCut" aria-pressed="true" aria-describedby="editMethodHint">截取</button>
+        <button type="button" id="editSplit" aria-pressed="false" aria-describedby="editMethodHint">分割</button>
+      </div>
+      <span id="editMethodHint"></span>
+      <div class="range-tools hide" id="rangeTools">
+        <span id="rangeView"></span>
+        <button type="button" class="btn-mini" id="rangeZoomOut" aria-label="缩小时间轴">−</button>
+        <span id="rangeZoomLabel">1×</span>
+        <button type="button" class="btn-mini" id="rangeZoomIn" aria-label="放大时间轴">＋</button>
+        <button type="button" class="btn-mini" id="rangeShowAll">重置缩放</button>
+      </div>
     </div>
-    <div class="seglist" id="seglist" aria-label="待导出的截取区间"></div>
+    <div class="cut-range hide" id="cutRange">
+      <div class="cut-times">
+        <div><button type="button" class="btn-mini" id="btnMarkIn" title="将播放位置设为入点  [">设为入点</button>
+          <input type="text" id="markInInput" aria-label="截取入点，秒或时分秒" spellcheck="false"></div>
+        <div><button type="button" class="btn-mini" id="btnMarkOut" title="将播放位置设为出点  ]">设为出点</button>
+          <input type="text" id="markOutInput" aria-label="截取出点，秒或时分秒" spellcheck="false"></div>
+      </div>
+      <div class="cut-actions">
+        <span id="rangeHint" role="status"></span>
+        <button type="button" class="btn-mini" id="btnSegWhole">选取全片</button>
+        <button type="button" class="btn-mini" id="btnResetRange">取消选区</button>
+        <button type="button" class="btn-mini" id="btnSegClear">清空片段</button>
+        <button type="button" class="btn-mini" id="btnAddSeg" title="保留当前选区，继续选择下一段">＋ 加入片段</button>
+      </div>
+    </div>
+    <div class="seglist" id="seglist" aria-label="待导出的片段"></div>
 
     <!-- 分割模式：分割方式控制条 -->
     <div class="splitbar hide" id="splitbar">
@@ -159,17 +169,13 @@
       <span id="splitInfo" style="color:#9aa5b8">—</span>
     </div>
 
-    <div class="segrow">
+    <div class="segrow hide" id="sourceNavigation">
       <button type="button" class="tb" id="segPrev" title="上一个素材（左方向键）">⏮</button>
       <button type="button" class="tb" id="segNext" title="下一个素材（右方向键）">⏭</button>
       <span class="segtime" id="segTime">00:00:00.00 / 00:00:00.00</span>
       <span class="spacer"></span>
       <span class="fname" id="segName"></span>
       <span class="spacer"></span>
-      <button type="button" class="tb hide" id="btnMarkIn" title="标记入点 [">[</button>
-      <button type="button" class="tb hide" id="btnMarkOut" title="标记出点 ]">]</button>
-      <button type="button" class="tb" id="segPlay" title="播放/暂停当前素材">[▶]</button>
-      <button type="button" class="tb" id="segStop" title="停止当前素材">[■]</button>
     </div>
   </section>
 </div>
@@ -250,6 +256,7 @@
         <label>关于音频</label>
         <div class="grow readonly" id="audInfo">—</div><button type="button" class="btn-mini" id="exportAudio">选择音轨…</button>
       </div>
+      <p class="sub hide" id="cutSummary"></p>
       <p class="sub" id="modeHint"></p>
       <details id="processingDetails"><summary>处理详情</summary><ul id="processingFiles"></ul></details>
       <div id="exactFastPanel" class="hide"><label class="chk"><input type="checkbox" id="exactFast">尝试精确高速截取</label><p class="pref-note">仅对片段首尾编码，中间直接拷贝。支持 H.264 Baseline、固定 24/25/30/50/60 fps 和 MP4/MOV；其他情况自动使用编码模式。</p></div>

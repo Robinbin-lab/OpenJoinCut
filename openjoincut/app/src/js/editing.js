@@ -33,23 +33,89 @@ function parseTime(text){
   if(parts.length>1 && parts.slice(1).some(p=>Number(p)>=60))return NaN;
   return parts.reduce((total,p)=>total*60+Number(p),0);
 }
-const editTime=t=>t==null?"":Number(t.toFixed(6)).toString();
+// Keep the original timestamp until the user actually edits a field.
+function editTime(t) {
+  if(t==null)return "";
+  const ms=Math.round(t*1000),pad=n=>String(n).padStart(2,"0");
+  return [pad(Math.floor(ms/3600000)),pad(Math.floor(ms/60000)%60),pad(Math.floor(ms/1000)%60)].join(":")+"."+String(ms%1000).padStart(3,"0");
+}
 function validRange(a,b){return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>a&&b<=((files[0]?.duration||0)+0.000001);}
+function hasCutMarks(){return markIn!=null||markOut!=null;}
+function invalidCutField(){return !!document.querySelector('#cutRange [aria-invalid="true"]');}
+function cutDraft(){
+  if(!hasCutMarks()||invalidCutField())return null;
+  const start=markIn??0,end=markOut??files[0]?.duration;
+  return validRange(start,end)&&end-start>=0.05-1e-9?{start,end}:null;
+}
+// A single selection is exportable as-is. Never silently include or drop an
+// uncommitted selection alongside saved clips (including restored projects).
+function cutExportRanges(){
+  if(invalidCutField())return [];
+  if(!hasCutMarks())return segments;
+  const draft=cutDraft();
+  return draft&&!segments.length?[draft]:[];
+}
+function updateExportButton(){
+  const cut=appMode==="cut",button=$("btnStart");
+  button.disabled=busy||mediaImporting>0||!files.length||(cut&&!cutExportRanges().length);
+  button.textContent=!cut?"开始":segments.length?"导出 "+segments.length+" 段":"导出选区";
+}
 function paintRange(){
   paintRangeHandles();
-  $("cutRange").classList.toggle("hide",appMode!=="cut");
-  if(document.activeElement!==$("markInInput")&&!$("markInInput").hasAttribute("aria-invalid"))$("markInInput").value=editTime(markIn);
-  if(document.activeElement!==$("markOutInput")&&!$("markOutInput").hasAttribute("aria-invalid"))$("markOutInput").value=editTime(markOut);
-  for(const id of ["markInInput","markOutInput","btnMarkIn","btnMarkOut","btnAddSeg","btnSegWhole"])$(id).disabled=!files.length||busy;
-  $("btnSegClear").disabled=busy||!segments.length;
-  if(document.querySelector('#cutRange [aria-invalid="true"]')){$("btnAddSeg").disabled=true;$("rangeHint").textContent="请修正时间：输入视频范围内的秒数或时分秒";return;}
-  $("rangeHint").textContent=segments.length?`${segments.length} 个区间 · 输出 ${fmtTC(segments.reduce((n,s)=>n+s.end-s.start,0)/currentSpeed())}`:"设置入／出点后添加区间，或选择整段";
+  const active=appMode==="cut"&&files.length>0;
+  $("cutRange").classList.toggle("hide",!active);
+  $("editMethodHint").classList.toggle("hide",active);
+  updateExportButton();
+  if(!active){
+    if(!files.length||!["cut","split"].includes(appMode)){
+      for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
+    }
+    return;
+  }
+  const locked=busy||mediaImporting>0,draft=cutDraft(),pending=hasCutMarks()||invalidCutField();
+  for(const [id,value,boundary] of [["markInInput",markIn,0],["markOutInput",markOut,files[0].duration]]){
+    const field=$(id);
+    field.placeholder=editTime(boundary);
+    if(document.activeElement!==field&&!field.hasAttribute("aria-invalid"))field.value=editTime(value);
+    field.disabled=locked;
+  }
+  syncCutPlayback();
+  for(const id of ["btnSegWhole","btnResetRange","btnSegClear"])$(id).disabled=locked;
+  $("btnAddSeg").disabled=locked||!draft;
+  $("btnSegClear").classList.toggle("hide",!segments.length||pending);
+  $("btnSegWhole").classList.toggle("hide",!!segments.length||pending);
+  $("btnResetRange").classList.toggle("hide",!pending);
+  $("rangeBand").classList.toggle("idle",!draft);
+  $("rangeView").textContent=draft?"时长 "+editTime(draft.end-draft.start):"";
+  const hint=$("rangeHint");
+  hint.classList.toggle("invalid",pending&&!draft);
+  if(invalidCutField())hint.textContent="时间格式错误或超出视频时长";
+  else if(pending&&!draft)hint.textContent=(markIn??0)>=(markOut??files[0].duration)?"出点须晚于入点":"选区至少 0.05 秒";
+  else if(segments.length&&draft)hint.textContent="请加入片段或取消选区";
+  else if(segments.length)hint.textContent=segments.length+" 段 · 共 "+editTime(segments.reduce((n,s)=>n+s.end-s.start,0));
+  else hint.textContent=draft?"多段截取请先加入片段":"拖动两端标记选择范围";
 }
-for(const [id,key] of [["markInInput","in"],["markOutInput","out"]])$(id).onchange=()=>{
-  const text=$(id).value.trim(),value=text?parseTime(text):null;
-  if(value!==null&&(!Number.isFinite(value)||value<0||value>(files[0]?.duration||0))){$(id).setAttribute("aria-invalid","true");paintRange();return;}
-  $(id).removeAttribute("aria-invalid");if(key==="in")markIn=value;else markOut=value;historyCommit();paintRange();updateProjectState();
-};
+function readCutTime(text,original){
+  if(text===editTime(original))return original;
+  if(text===editTime(files[0]?.duration))return files[0]?.duration;
+  return parseTime(text);
+}
+for(const [id,key] of [["markInInput","in"],["markOutInput","out"]]){
+  const field=$(id);
+  field.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();field.blur();}};
+  field.oninput=()=>{
+    const text=field.value.trim(),value=text?readCutTime(text,key==="in"?markIn:markOut):null;
+    if(value!==null&&(!Number.isFinite(value)||value<0||value>(files[0]?.duration||0))){
+      field.setAttribute("aria-invalid","true");
+    }else{
+      field.removeAttribute("aria-invalid");
+      if(key==="in")markIn=value;else markOut=value;
+    }
+    paintRange();
+  };
+  field.onchange=()=>{field.oninput();if(!field.hasAttribute("aria-invalid")){historyCommit();updateProjectState();}};
+  field.onblur=()=>{if(!field.hasAttribute("aria-invalid"))field.value=editTime(key==="in"?markIn:markOut);};
+}
 function editSegment(index){
   if(busy||!segments[index])return;segmentEditing=index;
   $("segmentStart").value=editTime(segments[index].start);$("segmentEnd").value=editTime(segments[index].end);$("segmentError").textContent="";
@@ -57,7 +123,8 @@ function editSegment(index){
 }
 $("segmentCancel").onclick=()=>$("segmentDialog").close();
 $("segmentApply").onclick=()=>{
-  const start=parseTime($("segmentStart").value),end=parseTime($("segmentEnd").value);
+  const previous=segments[segmentEditing];
+  const start=readCutTime($("segmentStart").value,previous.start),end=readCutTime($("segmentEnd").value,previous.end);
   if(!validRange(start,end)){$("segmentError").textContent="结束时间必须晚于开始时间，且不能超过视频时长。";return;}
   const segment={start,end};segments[segmentEditing]=segment;segments.sort((a,b)=>a.start-b.start);segSel=segments.indexOf(segment);
   renderSegments();render();historyCommit();updateProjectState();$("segmentDialog").close();setStatus(`已修改区间 ${fmtTC(start)} → ${fmtTC(end)}`,"ok");

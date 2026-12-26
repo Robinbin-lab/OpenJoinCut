@@ -448,6 +448,8 @@
       await loadPreview(files[0].path, files[0].duration);
       await seek(1); await $("btnMarkIn").onclick();
       await seek(3); await $("btnMarkOut").onclick();
+      check(!$("btnStart").disabled && cutExportRanges().length===1 && !segments.length,"single range unavailable");
+      check($("btnAddSeg").closest("#previewpane") && !$("segPlay") && !$("segStop"),"duplicate or misplaced controls");
       await $("btnAddSeg").onclick();
       return exportUI("cut-exact", "encode");
     });
@@ -754,7 +756,7 @@
     await test("p4-empty-clock-and-failed-replacement",async()=>{
       await applyProjectDocument(projectClone(defaultProject),[],"");switchMode("cut");
       check($("timecode").textContent.includes("00:00:00.00") && $("segTime").textContent==="00:00:00.00 / 00:00:00.00","stale empty clock");
-      check($("btnStart").disabled && $("segPlay").disabled && $("segNext").disabled,"empty action remains enabled");
+      check($("btnStart").disabled && $("btnPlay").disabled && !$("segPlay") && !$("segStop") && $("segNext").disabled,"empty action remains enabled");
       await addPaths([`${config.root}/素材 A.mp4`]);await until(()=>!planPending);$("btnSegWhole").click();
       const before=projectFingerprint();await addPaths([`${config.root}/missing.mp4`]);
       check(projectFingerprint()===before && files.length===1,"failed replacement destroyed edits");

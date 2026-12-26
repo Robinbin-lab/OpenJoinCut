@@ -2,6 +2,15 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
+    cc::Build::new()
+        .file("native/apple_preview.m")
+        .flag("-fobjc-arc")
+        .flag("-fblocks")
+        .compile("ojc_preview");
+    for framework in ["Foundation", "AVFoundation", "CoreMedia", "CoreGraphics"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    println!("cargo:rerun-if-changed=native/apple_preview.m");
     let prefix = std::env::var("FFMPEG_PREFIX").unwrap_or_else(|_| {
         if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
             "/opt/homebrew".into()

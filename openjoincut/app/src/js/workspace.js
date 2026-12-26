@@ -33,14 +33,10 @@ function switchMode(m, {reflectTask=false}={}) {
   $("editCut").setAttribute("aria-pressed", String(m === "cut"));
   $("editSplit").setAttribute("aria-pressed", String(m === "split"));
   $("editMethodHint").textContent = m === "split"
-    ? "按段数、时长或大小拆分，导出多个文件"
-    : "选取需要的区间，导出一个视频";
-  for (const id of ["btnAddSeg", "btnSegWhole", "btnSegClear"]) {
-    $(id).classList.toggle("hide", m !== "cut");
-  }
-  // 分割模式下显示分割控制条，隐藏标记入/出点（那属于截取）
+    ? "拆分为多个文件"
+    : "选择要保留的画面";
+  document.body.classList.toggle("cut-workspace",["cut","split"].includes(m));
   $("splitbar").classList.toggle("hide", m !== "split");
-  for (const id of ["btnMarkIn", "btnMarkOut"]) $(id).classList.toggle("hide", m !== "cut");
   $("listTitle").textContent = t.list;
   $("onboardMode").textContent = t.onboard;
   $("onboardStep2").textContent = t.step2;
@@ -48,7 +44,7 @@ function switchMode(m, {reflectTask=false}={}) {
 }
 async function requestMode(m) {
   if(busy||projectWorking||mediaImporting||document.querySelector("dialog[open]"))return;
-  if(m!==appMode&&(["cut","split"].includes(m)!==["cut","split"].includes(appMode))&&(files.length>1||segments.length)){
+  if(m!==appMode&&(["cut","split"].includes(m)!==["cut","split"].includes(appMode))&&(files.length>1||segments.length||hasCutMarks())){
     const answer=await projectDialog("切换编辑模式？",["join","transcode"].includes(m)?"此模式会使用完整素材，当前截取区间可通过撤销恢复。":"剪切只保留当前选中的一个素材。切换后可通过撤销恢复原素材列表。",[{id:"cancel",label:"取消"},{id:"switch",label:"切换模式",primary:true}]);
     if(answer!=="switch")return;
   }
@@ -147,8 +143,9 @@ function render() {
   $("moveNext").disabled = busy || appMode !== "join" || sel < 0 || sel >= files.length - 1;
   for (const id of ["movePrev", "moveNext"]) $(id).classList.toggle("hide", appMode !== "join");
   $("btnSelAll").disabled = $("btnClearAll").disabled = busy || !files.length;
-  for (const id of ["btnFrameBack","btnFrameNext","btnSnap","btnPlay","btnStop","btnFirst","btnLast","segPlay","segStop","btnMute"]) $(id).disabled = busy || !files.length;
+  for (const id of ["btnFrameBack","btnFrameNext","btnSnap","btnPlay","btnStop","btnFirst","btnLast","btnMute"]) $(id).disabled = busy || !files.length;
 
+  syncCutPlayback();
   $("segPrev").disabled=$("segNext").disabled=busy||files.length<2;
   if (!files.length) {
     $("curName").textContent = "未选择文件"; $("segName").textContent = "";
@@ -163,7 +160,8 @@ function render() {
   const total = files.reduce((a,f) => a + (f.duration||0), 0);
   $("listTitle").textContent = `${MODE_TEXT[appMode]?.list || "拼接列表"}${files.length ? ` (${files.length})` : ""}`;
   $("listTotal").textContent = files.length ? appMode==="transcode"?`分别输出 ${files.length} 个视频`:`总长度 ${fmtDur(total)}` : "";
-  $("btnStart").disabled = busy || mediaImporting > 0 || files.length === 0 || (appMode === "cut" && segments.length===0);
+  $("sourceNavigation").classList.toggle("hide",appMode!=="join" || files.length<2);
+  updateExportButton();
   $("btnStart").hidden = busy;
   $("btnCancel").hidden = !busy;
   $("onboard").style.display = files.length ? "none" : "";
@@ -260,6 +258,7 @@ function removeAt(i) {
   files.splice(i, 1);
   if (i < sel) sel--;
   if (sel >= files.length) sel = files.length - 1;
+  if (!files.length&&!wasCur) {segments=[];segSel=-1;markIn=markOut=null;renderSegments();}
   if (wasCur) {
     currentPath = "";
     segments = []; markIn = markOut = null; renderSegments();

@@ -21,7 +21,11 @@ All processing happens on your Mac. No uploads required.
 
 ## Cut and join
 
-Open a video, step through the preview frame by frame and mark the start and end of each range. To join clips, drag them into order on the left and preview the cuts on the timeline. Click **Start (开始)** to review the export method and destination.
+**Trim one range.** Drag the timeline handles or press `[` and `]` to mark the in and out points during playback. Click **Export Selection (导出选区)** and choose where to save the result.
+
+**Keep several ranges.** Click **Add Clip (＋ 加入片段)** below the preview for each range. Review the list on the left, then click **Export N Clips (导出 N 段)**. The number shows how many clips you added.
+
+**Join files.** Drag clips into order on the left and preview the joins on the timeline. Click **Start (开始)** to choose the export mode and destination.
 
 | Mode | When to use it | How it handles video |
 | --- | --- | --- |
@@ -31,7 +35,13 @@ Open a video, step through the preview frame by frame and mark the start and end
 
 **For an exact cut**, choose Encode. With eligible H.264 files, Smart mode also offers 尝试精确高速截取. It re-encodes the edges and copies eligible sections in between. If the clip does not qualify, the app re-encodes the full selection.
 
-**Finder Quick Look.** When compatible HEVC clips all use `hvc1`, direct joins to MP4 or MOV preserve that tag for better compatibility with Quick Look.
+### Previewing joined videos in Finder
+
+Clips that play individually in Quick Look can still freeze at a join, for example when an HEVC clip is followed by an H.264 clip. If you have an affected export, run **Smart Join (智能拼接)** again with the original clips.
+
+- Compatible HEVC clips keep their original video and `hvc1` tag. If only the audio needs conversion, the video can still be copied.
+- If the clips cannot share one HEVC decoder configuration, the app explains why. Choose **Continue Export (继续导出)** to re-encode the entire video. This takes longer and may affect picture quality.
+- For multi-clip HEVC exports to MP4 or MOV, the app uses the macOS decoder to sample the start, both sides of each join and the end before saving. If a check fails, it keeps the temporary file and suggests a next step.
 
 ## Batch conversion
 
@@ -75,7 +85,7 @@ Use **Save Project (保存工程)** to keep the clip order, selected ranges, aud
 
 Requires **Apple Silicon and macOS 27.0 or later**. The interface is in Simplified Chinese. Open the DMG or extract the ZIP, then drag OpenJoinCut into Applications. The app includes FFmpeg and libmpv.
 
-Version **0.3.7** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
+Version **0.3.8** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
 
 ## Run batches with an agent or script
 

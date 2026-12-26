@@ -125,6 +125,7 @@ struct FileDto {
 
 #[derive(Serialize)]
 struct PlanDto {
+    playback_reason: Option<String>,
     strategy: String,
     smart_strategy: String,
     fast_available: bool,
@@ -404,6 +405,7 @@ async fn plan_preview(
         .collect();
 
     Ok(PlanDto {
+        playback_reason: p.playback_reason.clone(),
         strategy: p.strategy.as_str().to_string(),
         smart_strategy: smart.strategy.as_str().to_string(),
         fast_available: fast_reason.is_none(),

@@ -102,6 +102,7 @@ pub struct Target {
 
 #[derive(Debug, Clone)]
 pub struct Plan {
+    pub playback_reason: Option<String>,
     pub strategy: Strategy,
     pub target: Target,
     pub actions: Vec<FileAction>,
@@ -236,6 +237,27 @@ pub fn copy_stream_reason(inputs: &[MediaInfo], ext: &str) -> Option<String> {
     None
 }
 
+// Compare decoder configuration, not only its byte length. MPEG-TS intermediates
+// cannot promise a single HEVC configuration across independent encoders.
+pub(crate) fn apple_hevc(ext: &str, codec: &str, count: usize) -> bool {
+    cfg!(target_os="macos") && count > 1 && codec == "hevc"
+        && (ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov"))
+}
+
+fn hevc_copy_problem(inputs: &[MediaInfo]) -> Option<&'static str> {
+    let first = &inputs.first()?.video;
+    if inputs.iter().any(|i| i.video.codec != "hevc") {
+        return Some("素材的视频编码不同");
+    }
+    if inputs.iter().any(|i| i.video.codec_tag != "hvc1" || i.video.extradata_size < 23 || i.video.config_hash.is_none()) {
+        return Some("无法确认各段 H.265 配置适合直接拼接");
+    }
+    if inputs.iter().any(|i| i.video.config_hash != first.config_hash) {
+        return Some("各段 H.265 解码参数不同");
+    }
+    None
+}
+
 pub fn fast_mode_reason(
     inputs: &[MediaInfo], ov: Option<&TargetOverride>, speed: Option<f64>, tone_map: bool, ext: &str,
 ) -> Option<String> {
@@ -248,6 +270,9 @@ pub fn fast_mode_reason(
     }
     if tone_map { return Some("HDR 色调映射需要重新编码".into()); }
     if let Some(reason) = copy_stream_reason(inputs, ext) { return Some(reason); }
+    if apple_hevc(ext, &first.video.codec, inputs.len()) {
+        if let Some(reason) = hevc_copy_problem(inputs) { return Some(reason.into()); }
+    }
     if inputs.iter().any(|i| file_action(i, first) != FileAction::Copy) {
         return Some("素材的视频或音频规格不一致，无法全部直接拷贝".into());
     }
@@ -286,6 +311,15 @@ pub fn export_plan(
     let actual_mode = if crate::command::normalize_speed(speed) != 1.0 || tone_map
         || copy_stream_reason(inputs, ext).is_some() { Mode::Encode } else { mode };
     let mut p = plan_with(inputs, actual_mode, hardware, ov);
+    if apple_hevc(ext, &p.target.codec, inputs.len()) && p.strategy != Strategy::EncodeConcat {
+        let problem = hevc_copy_problem(inputs).or_else(||
+            p.actions.contains(&FileAction::Transcode).then_some("部分素材需要重新编码，无法直接沿用原视频的解码参数"));
+        if let Some(reason) = problem {
+            if mode == Mode::Copy { return Err(format!("高速模式不可用：{reason}")); }
+            p.playback_reason = Some(format!("{reason}。为兼容 Mac 快速预览，将整段视频统一编码为 H.265。"));
+            p.strategy = Strategy::EncodeConcat;
+        }
+    }
     if p.strategy == Strategy::EncodeConcat { p.actions.fill(FileAction::Transcode); }
     // Every hybrid segment must expose the same audio layout. A leading muted
     // segment cannot be copied as video-only when later segments contain audio.
@@ -379,6 +413,7 @@ pub fn plan_with(
     };
 
     Plan {
+        playback_reason: None,
         strategy,
         target,
         actions,
@@ -414,7 +449,7 @@ mod tests {
                 fps,
                 time_base: "1/15360".into(),
                 sar: "1:1".into(),
-                codec_tag: "avc1".into(),
+                codec_tag: "avc1".into(), config_hash: None,
                 extradata_size: 41,
                 rotate: 0,
             },
@@ -576,5 +611,46 @@ mod tests {
             assert_eq!(p.strategy, Strategy::EncodeConcat);
             assert!(p.actions.iter().all(|a| *a == FileAction::Transcode));
         }
+    }
+
+    #[cfg(target_os="macos")]
+    #[test]
+    fn mac_hevc_single_configuration_required_for_mp4_join() {
+        let mut a = media(1920, 1080, 30., true);
+        a.video.codec = "hevc".into();
+        a.video.codec_tag = "hvc1".into();
+        a.video.extradata_size = 139;
+        a.video.config_hash = Some("same".into());
+        let hw = Hardware::forced("videotoolbox");
+        let check = |b: &MediaInfo, mode, ext| export_plan(&[a.clone(), b.clone()], mode, &hw, None, None, false, ext);
+        let direct = check(&a, Mode::Auto,"mp4").unwrap();
+        assert_eq!(direct.strategy, Strategy::CopyConcat);
+        let mut b = a.clone();
+        b.audio.as_mut().unwrap().sample_rate = 44100;
+        assert_eq!(check(&b, Mode::Auto,"mov").unwrap().strategy, Strategy::Hybrid);
+        b = a.clone();
+        b.video.config_hash = Some("diff".into());
+        assert!(check(&b,Mode::Copy,"mp4").is_err());
+        for ext in ["MP4","mov"] {
+            let p = check(&b, Mode::Auto, ext).unwrap();
+            assert!(p.playback_reason.is_some());
+            assert_eq!(p.strategy, Strategy::EncodeConcat);
+            assert_eq!(p.actions, vec![FileAction::Transcode;2]);
+        }
+        b.video.config_hash = None;
+        assert!(check(&b, Mode::Copy,"mp4").is_err());
+        b = a.clone();
+        b.video.codec_tag = "hev1".into();
+        assert!(check(&b, Mode::Copy,"mov").is_err());
+        b = media(1920, 1080, 30.,true);
+        for mode in [Mode::Auto,Mode::Hybrid] {
+            let p = check(&b,mode,"mp4").unwrap();
+            assert_eq!(p.strategy, Strategy::EncodeConcat);
+            assert!(p.playback_reason.is_some());
+            let args = crate::command::build_encode_concat(&p,"out.mp4",&Default::default());
+            assert_eq!(args.windows(2).filter(|v| *v==["-tag:v","hvc1"]).count(),1);
+        }
+        assert_eq!(check(&b, Mode::Auto,"mkv").unwrap().strategy,Strategy::Hybrid);
+        assert!(check(&b, Mode::Encode,"mp4").unwrap().playback_reason.is_none());
     }
 }

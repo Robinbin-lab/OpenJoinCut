@@ -93,9 +93,17 @@ fn compatible_hevc_keeps_chapters_and_copies_picture_payloads() {
        "-c","copy","-tag:v","hev1",mixed_source.to_str().unwrap()]);
  let mixed_output=d.join("mixed.mp4");
  let mixed=smart_merge("ffmpeg",&[src.to_string_lossy().into_owned(),mixed_source.to_string_lossy().into_owned()],
-     mixed_output.to_str().unwrap(),&MergeOptions{mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{}).unwrap();
- assert!(mixed.transcoded.is_empty());
- assert_eq!(probe(&mixed_output)["streams"][0]["codec_tag_string"],"hev1");
+     mixed_output.to_str().unwrap(),&MergeOptions{mode:Mode::Copy,hardware:Some(Hardware::cpu()),..Default::default()},|_|{});
+ #[cfg(target_os="macos")]
+ {
+  assert!(mixed.err().unwrap().to_string().contains("高速模式不可用"));
+  assert!(!mixed_output.exists());
+ }
+ #[cfg(not(target_os="macos"))]
+ {
+  assert!(mixed.unwrap().transcoded.is_empty());
+  assert_eq!(probe(&mixed_output)["streams"][0]["codec_tag_string"],"hev1");
+ }
  let hevc_hashes=|path:&Path| {
   let o=Command::new("ffmpeg").args(["-v","error","-i",path.to_str().unwrap(),"-map","0:v:0","-c","copy","-bsf:v","hevc_mp4toannexb,filter_units=pass_types=0-31","-f","framehash","-"]).output().unwrap();assert!(o.status.success());
   String::from_utf8_lossy(&o.stdout).lines().filter(|l|!l.starts_with('#')).filter_map(|l|l.split(',').nth(5).map(|h|h.trim().to_string())).collect::<Vec<_>>()

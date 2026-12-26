@@ -19,56 +19,42 @@ function renderSegments() {
   paintRange();
 }
 
-$("btnMarkIn").onclick = async () => {
-  if (busy || appMode !== "cut") return;
-  const st = await refreshState();
-  markIn = st?.time_pos ?? 0;$("markInInput").removeAttribute("aria-invalid");paintRange();historyCommit();
-  setStatus(`入点 ${fmtTC(markIn)}`, "ok");
-};
-$("btnMarkOut").onclick = async () => {
-  if (busy || appMode !== "cut") return;
-  const st = await refreshState();
-  markOut = st?.time_pos ?? 0;$("markOutInput").removeAttribute("aria-invalid");paintRange();historyCommit();
-  setStatus(`出点 ${fmtTC(markOut)}`, "ok");
-};
-$("btnAddSeg").onclick = async () => {
-  if (busy || appMode !== "cut") return;
-  if (document.querySelector('#cutRange [aria-invalid="true"]')) { setStatus("请先修正入点／出点时间", "warn"); return; }
-  let a = markIn ?? 0;
-  let b = markOut ?? (files[0]?.duration || 0);
-  if (!validRange(a,b)) { setStatus("结束时间必须晚于开始时间，且在视频范围内", "warn");return; }
-  if (b - a < 0.05) { setStatus("片段太短", "warn"); return; }
-  const added={start:a,end:b};segments.push(added);
-  segments.sort((x, y) => x.start - y.start);
-  segSel = segments.indexOf(added);
-  markIn = markOut = null;
+async function markAtPlayhead(isIn){
+  if(busy||appMode!=="cut"||!files.length)return;
+  const file=files[0],st=await refreshState();
+  if(busy||appMode!=="cut"||files[0]!==file)return;
+  if(!Number.isFinite(st?.time_pos)||currentPath!==file.path){
+    setStatus("预览尚未就绪，请拖动标记或输入时间","warn");return;
+  }
+  const time=Math.max(0,Math.min(file.duration,st.time_pos));
+  if(isIn)markIn=time;else markOut=time;
+  $(isIn?"markInInput":"markOutInput").removeAttribute("aria-invalid");
+  paintRange();historyCommit();updateProjectState();
+}
+$("btnMarkIn").onclick=()=>markAtPlayhead(true);
+$("btnMarkOut").onclick=()=>markAtPlayhead(false);
+function replaceCutMarks(start,end){
+  markIn=start;markOut=end;
   for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
+  paintRange();historyCommit();updateProjectState();
+}
+$("btnAddSeg").onclick=()=>{
+  const draft=cutDraft();
+  if(busy||appMode!=="cut"||!draft)return;
+  segments.push(draft);
+  segments.sort((a,b)=>a.start-b.start);
+  segSel=segments.indexOf(draft);
+  replaceCutMarks(null,null);
   renderSegments();
-  render();
-  setStatus(`已添加分段 ${fmtTC(a)} → ${fmtTC(b)}`, "ok");
+  $("seglist").children[segSel]?.scrollIntoView({block:"nearest",inline:"nearest"});
 };
-
-$("btnSegWhole").onclick = () => {
-  if (busy || appMode !== "cut") return;
-  const d = previewDuration || files[0]?.duration || 0;
-  if (d <= 0) { setStatus("先选择一个文件", "warn"); return; }
-  segments = [{ start: 0, end: d }];
-  segSel = 0;
-  markIn = markOut = null;
-  for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
-  renderSegments();
-  render();
-  setStatus(`整段 ${fmtTC(0)} → ${fmtTC(d)}`, "ok");
+$("btnSegWhole").onclick=()=>{
+  if(!busy&&appMode==="cut"&&files.length&&!segments.length)replaceCutMarks(0,files[0].duration);
 };
-
-$("btnSegClear").onclick = () => {
-  if (busy || appMode !== "cut") return;
-  if (!segments.length) { setStatus("没有分段可清空"); return; }
-  segments = [];
-  segSel = -1;
-  markIn = markOut = null;
-  for(const id of ["markInInput","markOutInput"])$(id).removeAttribute("aria-invalid");
-  renderSegments();
-  render();
-  setStatus("已清空分段");
+$("btnResetRange").onclick=()=>{
+  if(!busy&&appMode==="cut")replaceCutMarks(null,null);
+};
+$("btnSegClear").onclick=()=>{
+  if(busy||appMode!=="cut"||!segments.length)return;
+  segments=[];segSel=-1;renderSegments();historyCommit();updateProjectState();
 };

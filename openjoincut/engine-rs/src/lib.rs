@@ -8,6 +8,8 @@
 //! Mac 同规格素材直接写出；混合处理仍使用 TS 中间态。硬件探测实际运行一帧。
 
 mod direct_concat;
+#[cfg(target_os="macos")]
+mod apple_preview;
 pub mod bframes;
 pub mod batch;
 mod transcode_signal;
@@ -567,7 +569,13 @@ where
                 std::fs::write(&list_file, list_body).map_err(|e| MergeError::Io(e.to_string()))?;
 
                 let mut args = command::build_concat_from_segments(output, &list_file.to_string_lossy());
-                let final_path=args.pop().unwrap();container::push_movie_clock(&mut args,output,inputs.iter().any(|i|i.audio.is_some()).then_some(plan.target.audio.sample_rate));args.push(final_path);
+                let final_path=args.pop().unwrap();
+                // The planner allows HEVC TS joins only for identical hvc1 configurations
+                // with no video re-encode. Do not relabel arbitrary mixed streams.
+                if plan::apple_hevc(ext, &plan.target.codec, inputs.len()) {
+                    args.extend(["-tag:v:0".to_owned(), "hvc1".to_owned()]);
+                }
+                container::push_movie_clock(&mut args,output,inputs.iter().any(|i|i.audio.is_some()).then_some(plan.target.audio.sample_rate));args.push(final_path);
                 let metadata=work.join("chapters.ffmetadata")?;let count=chapters::metadata(ffmpeg,&inputs,command::normalize_speed(options.encode.speed),&metadata)?;chapters::attach(&mut args,1,&metadata,count);
                 stage(options,"joining");
                 run_ffmpeg(ffmpeg, &args, "concat", total, cancel.as_ref(), &mut |p|progress(0.7+0.29*p))?;
@@ -604,6 +612,13 @@ where
     if report.needs_review(){return Err(MergeError::Io(format!("处理完成但观察到重要异常，未作为普通成功输出；成片保留：{output}；{}",serde_json::to_string(&report).unwrap_or_default())));}
     let d=diagnostics.get_or_insert_with(||serde_json::json!({}));d["operation"]=serde_json::to_value(&report).unwrap();
     let name=std::path::Path::new(output).file_name().unwrap().to_str().unwrap();
+    #[cfg(target_os="macos")]
+    if plan::apple_hevc(ext, &checked.1.video.codec, inputs.len()) {
+        stage(options, "apple_preview");
+        let points = apple_preview::verify(output, &inputs, &checked.1,
+            command::normalize_speed(options.encode.speed), cancel.as_ref())?;
+        d["mac_preview_seconds"] = serde_json::json!(points);
+    }
     staged.save_recovery(name,&expected,files,&report)?;
     let saved = if options.no_overwrite { staged.commit_new() } else { staged.commit() };
     saved.map_err(|e|MergeError::OutputPending{path:output.into(),message:format!("视频处理已完成，保存失败，可仅重试保存：{e}")})?;staged.release();

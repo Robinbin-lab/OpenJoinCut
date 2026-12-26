@@ -125,6 +125,7 @@ function plannedOutputPaths(out) {
 }
 async function confirmExportWarnings(out) {
   const warnings=[];
+  if(appMode==="join"&&exportPlan?.playback_reason)warnings.push(exportPlan.playback_reason);
   if(appPreferences?.confirm_overwrite) {
     const existing=await invoke("existing_outputs",{paths:plannedOutputPaths(out)});
     if(existing.length)warnings.push(`以下 ${existing.length} 个输出文件已存在，继续将替换同名文件：\n${existing.slice(0,6).map(p=>p.split(/[\\/]/).pop()).join("\n")}${existing.length>6?"\n…":""}`);

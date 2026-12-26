@@ -24,6 +24,13 @@ async function previewAttach() {
   // 创建/重定位后窗口默认是显示的：按当前界面状态立刻纠正
   await syncPreviewVisible();
 }
+function syncCutPlayback(){
+  if(!["cut","split"].includes(appMode))return;
+  const disabled=busy||mediaImporting>0||!previewReady||!currentPath||currentPath!==files[0]?.path||!previewDuration;
+  for(const id of ["btnPlay","btnStop","btnFirst","btnLast","btnFrameBack","btnFrameNext","btnMarkIn","btnMarkOut"]){
+    if($(id).disabled!==disabled)$(id).disabled=disabled;
+  }
+}
 async function loadPreview(path, duration) {
   if (!path) return;
   if (!previewReady) await previewAttach();
@@ -36,6 +43,7 @@ async function loadPreview(path, duration) {
     await invoke("preview_load", { path });
     clearPreviewIssue();
     currentPath = path;
+    previewDuration=0;syncCutPlayback();
     await syncPreviewVisible();
     $("onboard").style.display = "none";
     for (let i = 0; i < 30; i++) { await refreshState(); if (previewDuration > 0) break; await new Promise(r => setTimeout(r, 100)); }
@@ -126,7 +134,7 @@ function seekTimeAt(clientX) {
 }
 function showSeekTip(clientX) {
   const time = seekTimeAt(clientX), {index,local} = globalToLocal(time);
-  $("seekTip").textContent = `${fmtTC(time)} · 文件 ${index + 1} · ${fmtTC(local)}`;
+  $("seekTip").textContent = appMode==="cut"?editTime(time):`${fmtTC(time)} · 文件 ${index + 1} · ${fmtTC(local)}`;
   $("seekTip").classList.toggle("hide", !files.length);
   const x = clientX - $("seek").getBoundingClientRect().left;
   $("seekTip").style.left = `${12 + Math.max(0, Math.min($("seek").clientWidth - $("seekTip").offsetWidth, x - $("seekTip").offsetWidth / 2))}px`;
@@ -139,6 +147,7 @@ async function refreshState() {
     const st = await invoke("preview_state");
     if (!st.attached) return;
     previewDuration = st.duration || 0;
+    syncCutPlayback();
     const total = totalDuration();
     const idx = currentIndex();
     const globalPos = fileOffset(idx < 0 ? 0 : idx) + (st.time_pos || 0);
@@ -187,13 +196,11 @@ async function requestSeek(sec, exact) {
 /** 预览相关按钮在没有文件时给出可读提示，而不是把后端的「预览未初始化」抛给用户 */
 function needPreview() {
   if (currentPath) return true;
-  setStatus("先添加视频文件", "warn");
+  setStatus(files.length?"预览尚未就绪":"先添加视频文件", "warn");
   return false;
 }
 $("btnPlay").onclick = async () => { if (!needPreview()) return; try { await invoke("preview_toggle_pause"); await refreshState(); } catch (e) { setStatus(`播放失败: ${e}`, "err"); } };
-$("segPlay").onclick = () => $("btnPlay").click();
-$("segStop").onclick = async () => { if(!needPreview())return;try { await invoke("preview_stop"); await refreshState(); } catch(e) {setStatus(`停止失败：${e}`,"warn");} };
-$("btnStop").onclick = () => $("segStop").click();
+$("btnStop").onclick = async () => { if(!needPreview())return;try { await invoke("preview_stop"); await refreshState(); } catch(e) {setStatus(`停止失败：${e}`,"warn");} };
 $("btnFirst").onclick = () => seekGlobal(0, true);
 $("btnLast").onclick = () => seekGlobal(Math.max(0, totalDuration() - 0.05), true);
 

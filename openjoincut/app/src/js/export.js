@@ -3,7 +3,7 @@ let pendingOutputSave=null, pendingAudioRetry=null;
 let exportPlan = null, planGeneration = 0, planPending = false;
 let jobPhase = "settings", jobPercent = 0, jobTimer = null, jobCancelling = false;
 let jobStageKey="";
-const jobStages={preflight:"正在准备…",timeline_check:"正在检查时间轴…",audio_check:"正在检查原音轨…",chapter_repair:"正在修复章节信息…",
+const jobStages={apple_preview:"正在检查 Mac 快速预览…",preflight:"正在准备…",timeline_check:"正在检查时间轴…",audio_check:"正在检查原音轨…",chapter_repair:"正在修复章节信息…",
   lossless_compatibility:"正在修复时间轴…",video_order:"正在修复画面顺序…",
   audio_encode:"正在转码音频…",video_encode:"正在转码视频…",segment:"正在处理片段…",
   joining:"正在合并…",finalize:"正在保存视频…"};
@@ -74,7 +74,8 @@ async function refreshPlan() {
       : `智能模式 → ${strategyLabel(plan.strategy)}。` + (precise ? "为保留精确切点，截取与分割使用编码模式。" : plan.strategy === "hybrid" ? "仅处理不一致的素材，其余素材直接拷贝。" : plan.strategy === "copy-concat" ? "规格一致，直接无损拷贝。" : "按输出设置重新编码。");
     if(wantsExactFast())hint="精确高速：先验证素材，首尾 GOP 编码、中间 GOP 原样拷贝。未通过验证时自动使用帧精确编码。";
     if(plan.audio_compatibility)hint="智能兼容：视频优先原样保留；已允许在需要时编码音轨。最终处理方式会在结果页说明。";
-    if (!plan.fast_available) hint += ` 高速不可用：${plan.fast_reason}`;
+    if(plan.playback_reason)hint=plan.playback_reason;
+    else if (!plan.fast_available) hint += ` 高速不可用：${plan.fast_reason}`;
     $("modeHint").textContent = hint;
     plan.files.forEach((pf, i) => { if (files[i]) files[i].action = pf.action; });
     $("vidInfo").textContent = videoDescription(plan, wantsExactFast() ? "H.264 · 中间拷贝 / 边界 libx264（待验证）" : plan.encoder);
@@ -104,7 +105,7 @@ async function refreshPlan() {
   } finally {
     if (generation === planGeneration) {
       planPending = false;
-      $("dlgOk").disabled = !exportPlan || (appMode === "cut" && !segments.length);
+      $("dlgOk").disabled = !exportPlan || (appMode === "cut" && !cutExportRanges().length);
     }
   }
 }
@@ -124,6 +125,14 @@ function showExportSettings() {
   $("dlgClose").title = "关闭"; $("dlgClose").setAttribute("aria-label", "关闭");
 }
 async function openExportDialog() {
+  const ranges = appMode === "cut" ? cutExportRanges() : [];
+  $("cutSummary").classList.toggle("hide", !ranges.length);
+  if (ranges.length) {
+    const selection = ranges.length === 1
+      ? editTime(ranges[0].start) + " → " + editTime(ranges[0].end)
+      : ranges.length + " 个片段，按时间顺序合为一个视频";
+    $("cutSummary").textContent = "截取  " + selection + "。精确截取请选编码模式。";
+  }
   if(appMode==="transcode")return openBatchDialog();
   if (busy) return;
   showExportSettings();
@@ -136,7 +145,7 @@ async function openExportDialog() {
 /* ================= 开始 ================= */
 $("btnStart").onclick = async () => {
   if (!files.length) return;
-  if (appMode === "cut" && segments.length === 0) { setStatus("请先添加至少一个分段", "warn"); return; }
+  if (appMode === "cut" && !cutExportRanges().length) { setStatus("请先确认截取选区", "warn"); return; }
   await openExportDialog();
 };
 
@@ -155,7 +164,7 @@ async function startExport(retry=null) {
   if (busy || planPending || !files.length) return;
   // Compatibility retry is bound to the failed job. The backend re-probes the inputs.
   const plan = retry ? {...retry.plan, strategy:"copy-concat", audio_compatibility:true} : await refreshPlan();
-  if (!plan || busy || planPending || !$("dlg").open || (appMode === "cut" && !segments.length)) return;
+  if (!plan || busy || planPending || !$("dlg").open || (appMode === "cut" && !cutExportRanges().length)) return;
   const out = retry?.request.output ?? outputPath.trim();
   if (!out) { setStatus("请先在设置里指定输出文件", "warn"); return; }
   const configuration=projectFingerprint();
@@ -165,7 +174,7 @@ async function startExport(retry=null) {
 
   busy = true;
   jobStart = performance.now();
-  jobTotalDur = (appMode === "cut" ? segments.reduce((n, s) => n + s.end - s.start, 0) : files.reduce((n, f) => n + f.duration, 0)) / currentSpeed();
+  jobTotalDur = (appMode === "cut" ? cutExportRanges().reduce((n, s) => n + s.end - s.start, 0) : files.reduce((n, f) => n + f.duration, 0)) / currentSpeed();
   beginJobDialog(plan, out);
   if(retry)$("jobAudio").textContent="AAC · 必要时兼容转码";
   render();
@@ -191,7 +200,7 @@ async function startExport(retry=null) {
       }});
     } else if (appMode === "cut") {
       const f = files[0];
-      const items = segments.map(s => ({ file: f.path, start: s.start, end: s.end }));
+      const items = cutExportRanges().map(s => ({ file: f.path, start: s.start, end: s.end }));
       jobTotalDur = items.reduce((a, it) => a + (it.end - it.start), 0) / currentSpeed();
       res = await invoke("render_timeline", { req: {execution:projectClone(executionSettings),
         items, source:sourceOptions(f), exact_fast:wantsExactFast(), output: out, hw: activeHardware(),encoding_profile:activeEncodingProfile(),
@@ -294,7 +303,7 @@ function beginJobDialog(plan, out) {
   $("exportProgress").classList.remove("hide"); $("jobFoot").classList.remove("hide");
   $("jobTitle").textContent = "正在处理视频";
   $("jobMode").textContent = ($("mode").value === "auto" ? "智能 → " : "") + (plan.audio_compatibility?"视频高速 / 音频兼容":strategyLabel(plan.strategy));
-  $("jobTask").textContent = `${{join:"视频拼接",cut:"视频截取",split:"视频分割"}[appMode]} · ${files.length} 个素材` + (appMode === "cut" ? ` · ${segments.length} 个片段` : appMode === "split" ? ` · ${splitParts.length} 个输出文件` : "") + ` · ${currentSpeed()}×`;
+  $("jobTask").textContent = `${{join:"视频拼接",cut:"视频截取",split:"视频分割"}[appMode]} · ${files.length} 个素材` + (appMode === "cut" ? ` · ${cutExportRanges().length} 个片段` : appMode === "split" ? ` · ${splitParts.length} 个输出文件` : "") + ` · ${currentSpeed()}×`;
   $("jobVideo").textContent = $("vidInfo").textContent;
   if(activeEncodingProfile()==="balanced-hevc")$("jobTask").textContent+=" · 均衡 H.265 硬件";
   $("jobAudio").textContent = $("audInfo").textContent;
@@ -326,7 +335,7 @@ function updateJobProgress(value) {
   $("jobPercent").textContent = `${jobPercent}%`;
   if (!jobCancelling) $("jobStage").textContent = jobStages[jobStageKey] || (Number(value) >= 100 ? "正在保存视频…" : jobPercent ? "正在处理视频…" : "正在准备…");
   $("jobElapsed").textContent = fmtDur(elapsed);
-  $("jobRemaining").textContent = remaining === null || ["preflight","timeline_check","audio_check","joining","finalize"].includes(jobStageKey) ? "计算中…" : fmtDur(remaining);
+  $("jobRemaining").textContent = remaining === null || ["preflight","timeline_check","audio_check","joining","finalize","apple_preview"].includes(jobStageKey) ? "计算中…" : fmtDur(remaining);
   $("jobRate").textContent = speed ? `${speed.toFixed(2)}×` : "—";
 }
 function finishJobDialog(phase, message, res = null) {

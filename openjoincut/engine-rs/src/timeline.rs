@@ -433,7 +433,7 @@ fn render_timeline_impl(ffmpeg:&str,items:&[TimelineItem],infos:&HashMap<String,
             info.duration = item.duration();
             Ok(info)
         }).collect::<Result<Vec<_>, MergeError>>()?;
-        let plan = crate::plan::Plan { strategy:crate::plan::Strategy::EncodeConcat,
+        let plan = crate::plan::Plan { playback_reason:None, strategy:crate::plan::Strategy::EncodeConcat,
             actions:vec![crate::plan::FileAction::Transcode; inputs.len()], inputs, target };
         let ranges:Vec<_> = items.iter().map(|item| (item.start,item.duration())).collect();
         let args = crate::command::build_encode_timeline(&plan, output, &opts.encode, &ranges);
@@ -551,7 +551,7 @@ mod tests {
                 fps,
                 time_base: "1/15360".into(),
                 sar: "1:1".into(),
-                codec_tag: "avc1".into(),
+                codec_tag: "avc1".into(), config_hash: None,
                 extradata_size: 41,
                 rotate: 0,
             },

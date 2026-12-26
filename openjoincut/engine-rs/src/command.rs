@@ -342,6 +342,11 @@ fn build_encode_concat_impl(plan: &Plan, out: &str, opts: &EncodeOptions, ranges
     args.extend(["-map".into(), "[vout]".into()]);
     if has_audio { args.extend(["-map".into(), "[aout]".into()]); }
     args.extend(target_encoder_args(&plan.target, opts));
+    let ext = std::path::Path::new(out).extension().and_then(|e| e.to_str()).unwrap_or("");
+    if crate::plan::apple_hevc(ext, &plan.target.codec, plan.inputs.len())
+        && !args.iter().any(|s|s=="-tag:v") {
+        args.extend(["-tag:v".into(),"hvc1".into()]);
+    }
     args.extend(["-pix_fmt".into(), plan.target.video.pix_fmt.clone()]);
     if copy_audio {args.extend(["-map".into(),format!("0:{}",plan.inputs[0].audio_spec()),"-c:a".into(),"copy".into()]);}
     if has_audio { args.extend(audio_encode_args(opts)); }
@@ -591,7 +596,7 @@ mod tests {
                 fps,
                 time_base: "1/15360".into(),
                 sar: "1:1".into(),
-                codec_tag: "avc1".into(),
+                codec_tag: "avc1".into(), config_hash: None,
                 extradata_size: 41,
                 rotate: 0,
             },

@@ -33,7 +33,7 @@ function iconSvg(name) {
 }
 function setIcon(el, name) { el.innerHTML = iconSvg(name); }
 function initIcons() {
-  const controls = {btnHome:"menu",tbFolder:"folder",railHome:"home",railCut:"cut",railJoin:"join",railTranscode:"transcode",btnSettings:"settings",btnSelAll:"menu",btnClearAll:"trash",btnSnap:"camera",btnFirst:"previous",btnLast:"next",btnPlay:"play",btnStop:"stop",btnMute:"volume",segPrev:"previous",segNext:"next",segPlay:"play",segStop:"stop",dlgClose:"close",movePrev:"left",moveNext:"right",btnFrameBack:"left",btnFrameNext:"right"};
+  const controls = {btnHome:"menu",tbFolder:"folder",railHome:"home",railCut:"cut",railJoin:"join",railTranscode:"transcode",btnSettings:"settings",btnSelAll:"menu",btnClearAll:"trash",btnSnap:"camera",btnFirst:"previous",btnLast:"next",btnPlay:"play",btnStop:"stop",btnMute:"volume",segPrev:"previous",segNext:"next",dlgClose:"close",movePrev:"left",moveNext:"right",btnFrameBack:"left",btnFrameNext:"right"};
   for (const [id, name] of Object.entries(controls)) {
     const el = $(id); setIcon(el,name);
     el.setAttribute("aria-label", el.title || ({dlgClose:"关闭"}[id]) || name);

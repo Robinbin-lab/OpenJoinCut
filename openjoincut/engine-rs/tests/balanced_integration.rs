@@ -30,7 +30,11 @@ fn first_and_selected_baselines_preserve_video_and_balanced_uses_real_hevc_hardw
  let hevc_first=d.0.join("hevc-single.mp4");let mixed=d.0.join("hevc-first-mixed.mp4");
  let mixed_inputs=vec![hevc_first.to_string_lossy().into_owned(),paths[1].clone()];
  let mixed_opts=MergeOptions{mode:Mode::Auto,hardware:opts.hardware.clone(),..Default::default()};
- let result=smart_merge("ffmpeg",&mixed_inputs,mixed.to_str().unwrap(),&mixed_opts,|_|{}).unwrap();assert_eq!(result.transcoded,vec![paths[1].clone()]);assert_eq!(probe(&mixed)["streams"][0]["codec_name"],"hevc");
+ let result=smart_merge("ffmpeg",&mixed_inputs,mixed.to_str().unwrap(),&mixed_opts,|_|{}).unwrap();assert_eq!(result.transcoded, mixed_inputs);
+ assert!(result.plan.playback_reason.is_some());
+ assert_eq!(result.diagnostics.unwrap()["mac_preview_seconds"].as_array().unwrap().len(),4);
+ assert_eq!(probe(&mixed)["streams"][0]["codec_name"],"hevc");
+ assert_eq!(probe(&mixed)["streams"][0]["codec_tag_string"],"hvc1");
  run(&["-v","error","-xerror","-i",mixed.to_str().unwrap(),"-f","null","-"]);
  let delayed=d.0.join("video-delayed.mp4");run(&["-v","error","-y","-itsoffset","0.2","-i",a.to_str().unwrap(),"-i",a.to_str().unwrap(),"-map","0:v:0","-map","1:a:0","-c","copy",delayed.to_str().unwrap()]);
  let out=d.0.join("delayed-hevc.mp4");smart_merge("ffmpeg",&[delayed.to_string_lossy().into_owned()],out.to_str().unwrap(),&opts,|_|{}).unwrap();

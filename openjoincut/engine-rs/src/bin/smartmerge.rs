@@ -136,7 +136,12 @@ fn main() -> ExitCode {
                 }
             }
         }
-        let p = openjoincut_engine::plan::plan(&inputs, mode, &hw);
+        let ext = output.as_deref().and_then(|p| std::path::Path::new(p).extension()?.to_str()).unwrap_or("mp4");
+        let p = match openjoincut_engine::picture::compatibility_plan(&inputs, mode, &hw, None,
+            encode.speed,encode.tone_map,ext,&encode.picture,repair_bframes,repair_policy) {
+            Ok(p) => p, Err(e) => {eprintln!("{e}");return ExitCode::FAILURE;}
+        };
+        if let Some(reason)=&p.playback_reason { println!("{reason}"); }
         println!("strategy : {}", p.strategy.as_str());
         println!("encoder  : {}", p.target.encoder);
         println!(

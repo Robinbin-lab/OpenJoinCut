@@ -193,7 +193,7 @@ fn empty_segments_rejected() {
             color_range: String::new(), color_space: String::new(),
             color_transfer: String::new(), color_primaries: String::new(),
             fps: 30.0, time_base: String::new(), sar: "1:1".into(),
-            codec_tag: String::new(), extradata_size: 0, rotate: 0,
+            codec_tag: String::new(), config_hash: None, extradata_size: 0, rotate: 0,
         },
         audio: None,
     };

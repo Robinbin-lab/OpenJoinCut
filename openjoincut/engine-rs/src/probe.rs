@@ -25,6 +25,7 @@ pub struct VideoInfo {
     pub time_base: String,
     pub sar: String,
     pub codec_tag: String,
+    pub config_hash: Option<String>,
     pub extradata_size: i64,
     pub rotate: i32,
 }
@@ -261,6 +262,7 @@ fn build_video(v: &Value) -> VideoInfo {
         time_base: jstr(v, "time_base").unwrap_or_default(),
         sar,
         codec_tag: jstr(v, "codec_tag_string").unwrap_or_default(),
+        config_hash: jstr(v, "extradata_hash").filter(|s| !s.is_empty()),
         extradata_size: ji64(v, "extradata_size").unwrap_or(0),
         rotate: stream_tags_rotate(v).rem_euclid(360),
     }
@@ -337,9 +339,9 @@ pub fn probe_with_diagnostics(ffprobe: &str, file: &str) -> Result<(MediaInfo, c
             "-v", "error",
             "-print_format", "json",
             "-show_format",
-            "-show_streams",
+            "-show_streams", "-show_data_hash", "sha256",
             "-show_entries",
-            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,start_time,duration,nb_frames:stream_tags=rotate,language,title:stream_side_data=rotation:format=duration,format_name",
+            "stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,channels,channel_layout,sample_rate,codec_tag_string,extradata_size,extradata_hash,start_time,duration,nb_frames:stream_tags=rotate,language,title:stream_side_data=rotation:format=duration,format_name",
             file,
         ])
         .output()

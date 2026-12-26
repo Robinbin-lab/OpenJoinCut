@@ -67,7 +67,7 @@ mod tests {
                 fps,
                 time_base: "1/15360".into(),
                 sar: "1:1".into(),
-                codec_tag: "avc1".into(),
+                codec_tag: "avc1".into(), config_hash: None,
                 extradata_size: extra,
                 rotate: 0,
             },

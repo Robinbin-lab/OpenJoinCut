@@ -1,3 +1,27 @@
+# OpenJoinCut 0.3.8 · Build 30
+
+## 截取操作更直接，改善 Finder 快速查看兼容性
+
+- **截取一段**　拖动时间轴两端，或用 `[` 和 `]` 设置入点和出点，点击「导出选区」。截取区只保留一组播放控件。
+- **截取多段**　每选好一段，点击预览区下方的「＋ 加入片段」。左侧列表显示已选片段，选完后一起导出。
+- **智能拼接**　修复部分 H.265 成片在 Finder 中无法预览或跨过接缝后无法播放的问题。兼容的视频仍优先直接复制。混合 H.265 与 H.264 等素材时，如果需要统一编码以兼容快速查看，应用会先说明原因，点击「继续导出」后再处理。重新编码会增加耗时，也可能影响画质。
+- **保存前检查**　将多段视频拼接为 H.265 的 MP4 或 MOV 时，应用会调用 macOS 解码器抽查开头、各接缝两侧和结尾。检查失败会保留暂存文件并提示原因。
+
+旧成片不会自动更新。遇到上述预览问题，请用原片重新智能拼接。
+
+适用于 Apple Silicon Mac，macOS 27.0 或更高版本。DMG 和 ZIP 内含相同的应用，任选其一。应用使用本地签名，未经 Apple 公证。详见[安装指南](https://github.com/Robinbin-lab/OpenJoinCut/blob/v0.3.8/docs/INSTALL.md)。
+
+## Simpler trimming and better Finder Quick Look compatibility
+
+- **One range** — Drag the handles or use `[` and `]` to set the in and out points, then click **Export Selection (导出选区)**. The trim view now has a single set of playback controls.
+- **Multiple ranges** — Click **Add Clip (＋ 加入片段)** below the preview for each range. Review the list on the left, then export the selected clips together.
+- **Smart Join** — Fixed an issue that prevented Finder from previewing some HEVC exports or playing past a join. Compatible video still copies without recompression. When mixed formats such as HEVC and H.264 require a full re-encode for Quick Look, review the explanation and choose **Continue Export (继续导出)**. Re-encoding takes longer and can affect picture quality.
+- **Before saving** — For multi-clip HEVC exports to MP4 or MOV, OpenJoinCut uses the macOS decoder to sample the beginning, both sides of each join and the end. If a check fails, the app keeps the temporary file and reports the problem.
+
+To fix an affected export, run Smart Join again with the original clips. Existing files stay unchanged.
+
+Requires Apple Silicon and macOS 27.0 or later. The DMG and ZIP contain the same app. It is ad-hoc signed and has not been notarized by Apple. See the [installation guide](https://github.com/Robinbin-lab/OpenJoinCut/blob/v0.3.8/docs/INSTALL.md).
+
 # OpenJoinCut 0.3.7 · Build 29
 
 ## 批量转码支持暂停和继续
