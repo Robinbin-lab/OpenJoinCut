@@ -110,6 +110,7 @@ fn native_flags<F: FnMut(f64)>(inputs: &[MediaInfo], output: &str, flags: i32, c
     struct Context<'a,F> { progress:&'a mut F,cancel:Option<&'a CancelToken>,panicked:bool }
     extern "C" fn control<F:FnMut(f64)>(opaque:*mut c_void,p:f64)->c_int {
         let c=unsafe{&mut *(opaque as *mut Context<'_,F>)};
+        if let Some(token) = c.cancel { token.checkpoint(); }
         if c.cancel.is_some_and(CancelToken::is_cancelled) || c.panicked { return 1; }
         if p>=0.0 && std::panic::catch_unwind(std::panic::AssertUnwindSafe(||(c.progress)(p))).is_err() { c.panicked=true;return 1; }
         0

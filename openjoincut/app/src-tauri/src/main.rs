@@ -1228,6 +1228,7 @@ fn main() {
             transfer::transfer_state,
             transfer::cleanup_transfer,
             agent::control_status,
+            agent::pause_batch,
             batch_cmd::plan_batch,
             batch_cmd::start_batch,
             batch_cmd::retry_batch_save,

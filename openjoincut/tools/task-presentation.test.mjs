@@ -45,7 +45,7 @@ class Element {
 const elements=new Map();
 const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
 get("batchMeter").firstElementChild=new Element();
-Object.assign(scope,{$:get,document:{createElement:tag=>new Element(tag),querySelectorAll:()=>[]},busy:false,batchSaving:false,batchJobs:[],batchStartedAt:0,batchOverall:0,batchSettings:{repair_bframes:true},fmtDur:n=>String(n),performance:{now:()=>1000},retryBatchSaves:index=>{scope.savedIndex=index;},invoke:async()=>{}});
+Object.assign(scope,{$:get,document:{createElement:tag=>new Element(tag),querySelectorAll:()=>[]},busy:false,batchCancelling:false,batchSaving:false,batchJobs:[],batchStartedAt:0,batchOverall:0,batchSettings:{repair_bframes:true},fmtDur:n=>String(n),performance:{now:()=>1000},retryBatchSaves:index=>{scope.savedIndex=index;},invoke:async()=>{}});
 const batchSource=fs.readFileSync(new URL("../app/src/js/batch.js",import.meta.url),"utf8");
 vm.runInContext('const batchStatus=s=>batchJobView({status:s}).status;'+batchSource.slice(batchSource.indexOf("const batchRows=new Map();"),batchSource.indexOf("async function startBatch")),scope);
 const job=(status,index=0)=>({index,status,input:`/synthetic/video-${index}.mp4`,output:`/synthetic/output-${index}.mp4`,warnings:[],progress:0,error:"",retained_output:""});
@@ -183,4 +183,27 @@ test("timestamp review stays visible and separate from success",()=>{
  assert.equal(view(j).warning,"视频时间戳异常");
  assert.match(view(j).message,/暂存/);
  assert.notEqual(view(j).status,"已完成");
+});
+
+test("paused batch keeps rows, freezes elapsed time, and resumes by ID",async()=>{
+ const requests=[];
+ Object.assign(scope,{busy:true,batchShowingProgress:true,agentTaskId:"active",invoke:async(name,payload)=>requests.push([name,payload.taskId,payload.paused])});
+ scope.batchJobs=[0,1].map(i=>({...job("running",i),stage:"encoding",progress:36}));
+ scope.syncBatchRun({state:"running",elapsed_ms:500,can_pause:true});
+ scope.paintBatchQueue();
+ await get("batchPause").onclick();
+ scope.syncBatchRun({state:"pausing",elapsed_ms:530,can_pause:true});
+ scope.paintBatchQueue();
+ assert.equal(get("batchPause").disabled,true);
+ scope.syncBatchRun({state:"paused",elapsed_ms:540,can_pause:true});
+ scope.paintBatchQueue();
+ assert.equal(get("batchPause").textContent,"继续");
+ assert.equal(get("batchJobTitle").textContent,"已暂停");
+ const stats=get("batchJobStats").textContent;
+ scope.performance.now=()=>52000;
+ scope.paintBatchQueue();
+ assert.equal(get("batchJobStats").textContent,stats);
+ for(const row of get("batchQueue").children)assert.equal(row.children[1].textContent,"已暂停 36%");
+ await get("batchPause").onclick();
+ assert.deepEqual(requests,[["pause_batch","active",true],["pause_batch","active",false]]);
 });

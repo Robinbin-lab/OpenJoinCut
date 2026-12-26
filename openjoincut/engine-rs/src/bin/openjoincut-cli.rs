@@ -32,6 +32,8 @@ fn parse(args: &[String]) -> Result<Parsed, Response> {
         "check",
         "submit",
         "status",
+        "pause",
+        "resume",
         "stop",
         "continue",
         "retry",
@@ -100,7 +102,7 @@ fn parse(args: &[String]) -> Result<Parsed, Response> {
     if action == "submit" && request.request_id.is_empty() {
         return Err(argument("submit 必须指定稳定的 --request-id 防止重复提交"));
     }
-    if ["stop", "continue", "retry", "retry-save"].contains(&action.as_str())
+    if ["pause", "resume", "stop", "continue", "retry", "retry-save"].contains(&action.as_str())
         && request.task_id.is_empty()
     {
         return Err(argument("此动作必须指定 --task"));
@@ -131,7 +133,7 @@ fn run() -> Response {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
         return Response::ok(
-            serde_json::json!({"usage":"openjoincut-cli <check|submit|status|stop|continue|retry|retry-save> [--file task.json] [--request-id unique-id] [--task task-id] [--indices 0,2] [--config-dir absolute-path] [--timeout seconds]","task_file":{"inputs":[{"path":"/absolute/video.mp4"}],"settings":{"preset":"balanced-hevc","codec":"hevc","hw":"auto","folder":"/absolute/output","execution":{"mode":"direct"}}},"protocol":1,"exit_codes":{"0":"request accepted/read succeeded; inspect data.state and data.result_code for task outcome","2":"invalid arguments or task state","69":"app not running / instance changed","70":"processing failed (task result_code)","71":"execution preflight / frozen execution mode","73":"workspace or idempotency conflict","74":"I/O or journal failure","75":"busy / timeout","77":"control disabled / process-check permission denied"},"note":"Requires the running App and opt-in local control. Never launches or activates the App. check is read-only and never test-encodes. SSD staging is unavailable; explicit SSD requests are rejected without silently switching execution mode."}),
+            serde_json::json!({"usage":"openjoincut-cli <check|submit|status|pause|resume|stop|continue|retry|retry-save> [--file task.json] [--request-id unique-id] [--task task-id] [--indices 0,2] [--config-dir absolute-path] [--timeout seconds]","task_file":{"inputs":[{"path":"/absolute/video.mp4"}],"settings":{"preset":"balanced-hevc","codec":"hevc","hw":"auto","folder":"/absolute/output","execution":{"mode":"direct"}}},"protocol":1,"exit_codes":{"0":"request accepted/read succeeded; inspect data.state and data.result_code for task outcome","2":"invalid arguments or task state","69":"app not running / instance changed","70":"processing failed (task result_code)","71":"execution preflight / frozen execution mode","73":"workspace or idempotency conflict","74":"I/O or journal failure","75":"busy / timeout","77":"control disabled / process-check permission denied"},"note":"Requires the running App and opt-in local control. Never launches or activates the App. check is read-only and never test-encodes. SSD staging is unavailable; explicit SSD requests are rejected without silently switching execution mode."}),
         );
     }
     match parse(&args) {
@@ -156,7 +158,7 @@ mod tests {
             vec!["status", "--timeout", "0"],
             vec!["status", "--task", "a", "--task", "b"],
             vec!["status", "--unknown", "x"],
-            vec!["stop"],
+            vec!["pause"], vec!["resume"], vec!["stop"],
             vec!["status", "--indices", "0"],
         ] {
             assert!(parse(&args(&a)).is_err());

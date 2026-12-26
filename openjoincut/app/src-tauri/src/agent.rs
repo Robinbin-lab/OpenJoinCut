@@ -30,6 +30,10 @@ pub struct Task {
     pub started_at_ms: u64,
     #[serde(default)]
     pub elapsed_ms: u64,
+    #[serde(skip)]
+    live: Option<CancelToken>,
+    #[serde(default, skip_deserializing)]
+    pub can_pause: bool,
     // Window replacement permission belongs to this webview session only.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     replace_revision: Option<u64>,
@@ -138,7 +142,7 @@ fn save_or_stop(app: &AppHandle, c: &Control, id: &str) {
         {
             let mut store = c.store.lock().unwrap();
             for t in &mut store.tasks {
-                if t.state == "running" {
+                if t.active() {
                     t.error = message.clone();
                     t.result_code = 74;
                 }
@@ -236,7 +240,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if let Some(mut s) = restored {
         for t in &mut s.tasks {
             t.fingerprint = fingerprint(&t.inputs, &t.settings);
-            if t.state == "running" {
+            if t.active() {
                 t.state = "stopped".into();
                 for j in &mut t.jobs {
                     if j.status == "running" {
@@ -386,6 +390,55 @@ fn workspace_admission(app: &AppHandle, replace: bool) -> Result<Option<u64>, Re
     Ok(workspace.revision.filter(|_| replace && workspace.dirty))
 }
 
+impl Task {
+    fn active(&self) -> bool {
+        matches!(self.state.as_str(), "running" | "pausing" | "paused")
+    }
+}
+
+// Emit from the current record, never from a snapshot taken before a journal write.
+fn emit_current(app: &AppHandle, c: &Control, id: &str) {
+    let store = c.store.lock().unwrap();
+    if let Some(t) = store.tasks.iter().find(|t| t.id == id) { emit(app, t); }
+}
+
+#[tauri::command]
+pub fn pause_batch(app: AppHandle, task_id: String, paused: bool) -> Result<serde_json::Value, String> {
+    let state = app.state::<crate::AppState>();
+    let mut store = state.agent.store.lock().unwrap();
+    let t = store.tasks.iter_mut().find(|t| t.id == task_id && t.active())
+        .ok_or("指定任务未在运行")?;
+    let token = t.live.as_ref().filter(|_| t.can_pause).ok_or("当前操作不支持暂停")?;
+    if !token.request_pause(paused) { return Err("任务正在停止".into()); }
+    if paused && t.state == "running" {
+        t.state = "pausing".into();
+        let handle = app.clone();
+        let id = task_id.clone();
+        let started = t.started_at_ms;
+        // No event polling while paused. Wait only for active workers to park
+        // or finish a non-interruptible save, never on the window thread.
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let state = handle.state::<crate::AppState>();
+            let mut store = state.agent.store.lock().unwrap();
+            let Some(t) = store.tasks.iter_mut().find(|t| t.id == id && t.started_at_ms == started && t.state == "pausing") else { break };
+            let Some(token) = t.live.as_ref() else { break };
+            if !token.pause_requested() { break; }
+            if token.is_paused() {
+                t.elapsed_ms = token.active_time().as_millis() as u64;
+                t.state = "paused".into();
+                emit(&handle, t);
+                break;
+            }
+        });
+    } else if !paused {
+        t.state = "running".into();
+    }
+    t.elapsed_ms = token.active_time().as_millis() as u64;
+    emit(&app, t);
+    Ok(serde_json::json!({"task_id":task_id,"state":t.state,"elapsed_ms":t.elapsed_ms}))
+}
+
 pub fn dispatch(app: &AppHandle, r: Request) -> Response {
     let state = app.state::<crate::AppState>();
     let c = &state.agent;
@@ -446,19 +499,17 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
                 }
             }
         }
+        "pause" | "resume" => match pause_batch(app.clone(), r.task_id, r.action == "pause") {
+            Ok(v) => Response::ok(v),
+            Err(e) => error(app, 2, "NOT_PAUSABLE", e),
+        },
         "stop" => {
+            let slot = state.cancel.lock().unwrap();
             let s = c.store.lock().unwrap();
-            if !s
-                .tasks
-                .iter()
-                .any(|t| t.id == r.task_id && t.state == "running")
-            {
+            if !s.tasks.iter().any(|t| t.id == r.task_id && t.active()) {
                 return error(app, 2, "NOT_RUNNING", "指定任务未在运行");
-            };
-            drop(s);
-            if let Some(token) = state.cancel.lock().unwrap().as_ref() {
-                token.cancel();
             }
+            if let Some(token) = slot.as_ref() { token.cancel(); }
             Response::ok(serde_json::json!({"task_id":r.task_id,"state":"stopping"}))
         }
         "check" | "submit" => {
@@ -616,7 +667,7 @@ pub fn dispatch(app: &AppHandle, r: Request) -> Response {
                 result_code: 0,
                 started_at_ms: 0,
                 elapsed_ms: 0,
-                replace_revision,
+                live: None, can_pause: false, replace_revision,
             };
             {
                 let mut s = c.store.lock().unwrap();
@@ -740,6 +791,8 @@ fn launch(
     *slot = Some(token.clone());
     task.started_at_ms = (control::nonce() / 1000000) as u64;
     task.elapsed_ms = 0;
+    task.live = Some(token.clone());
+    task.can_pause = cfg!(target_os="macos") && operation != "retry-save";
     task.state = "running".into();
     task.origin = origin.into();
     task.error.clear();
@@ -753,6 +806,7 @@ fn launch(
         {
             let mut store = c.store.lock().unwrap();
             let t = store.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            t.live = None; t.can_pause = false;
             t.state = "planned".into();
             t.error = format!("任务记录保存失败，未启动编码：{e}");
             t.result_code = 74;
@@ -765,7 +819,7 @@ fn launch(
             data: serde_json::json!({"id":id,"state":"planned"}),
         });
     }
-    emit(app, &snapshot);
+    emit_current(app, c, id);
     let app = app.clone();
     let id = id.to_string();
     let inputs = snapshot.inputs.clone();
@@ -849,7 +903,9 @@ fn launch(
             "done"
         }
         .into();
-        t.elapsed_ms = ((control::nonce() / 1000000) as u64).saturating_sub(t.started_at_ms);
+        t.elapsed_ms = token.active_time().as_millis() as u64;
+        t.live = None;
+        t.can_pause = false;
         t.result_code = if t.result_code == 74 && !t.error.is_empty() {
             74
         } else {
@@ -880,11 +936,10 @@ fn update_job(app: &AppHandle, id: &str, job: Job, overall: Option<f64>) {
         if let Some(v) = overall {
             t.overall = v;
         }
-        t.elapsed_ms = ((control::nonce() / 1000000) as u64).saturating_sub(t.started_at_ms);
-        let snap = t.clone();
+        if let Some(token) = &t.live { t.elapsed_ms = token.active_time().as_millis() as u64; }
         drop(s);
-        save_or_stop(&app, &state.agent, &id);
-        emit(app, &snap);
+        save_or_stop(app, &state.agent, id);
+        emit_current(app, &state.agent, id);
     }
 }
 pub async fn gui_run(
@@ -943,7 +998,7 @@ pub async fn gui_run(
                     result_code: 0,
                     started_at_ms: 0,
                     elapsed_ms: 0,
-                    replace_revision: None,
+                    live: None, can_pause: false, replace_revision: None,
                 });
             }
         }
@@ -961,7 +1016,7 @@ pub async fn gui_run(
             .find(|t| t.id == id)
             .cloned()
             .ok_or("任务记录不存在")?;
-        if t.state != "running" {
+        if !t.active() {
             return if t.error.is_empty() {
                 Ok(t.jobs)
             } else {
@@ -1054,7 +1109,7 @@ pub fn gui_save_session(
         result_code: 0,
         started_at_ms: (control::nonce() / 1000000) as u64,
         elapsed_ms: 0,
-        replace_revision: None,
+        live: None, can_pause: false, replace_revision: None,
     };
     s.tasks.push(task.clone());
     drop(s);
@@ -1110,7 +1165,7 @@ mod checkpoint_tests {
             s.tasks.push(Task{id:format!("old-{i}"),request_id:format!("req-{i}"),fingerprint:String::new(),
                 inputs:vec![],jobs:vec![],settings:Settings::default(),overall:0.,error:"x".repeat(2*1024*1024),
                 origin:"cli".into(),state:["failed","attention_required","stopped","cleanup_pending"][i%4].into(),
-                started_at_ms:0,elapsed_ms:0,result_code:0,replace_revision:None});
+                started_at_ms:0,elapsed_ms:0,result_code:0,live:None,can_pause:false,replace_revision:None});
         }
         control::write_json(&path,&s).unwrap();
         assert!(control::read_json::<Store>(&path).is_err());

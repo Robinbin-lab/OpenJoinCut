@@ -122,7 +122,7 @@ async function openBatchDialog(){
   if(batchJobs.some(j=>["save_error","cleanup_pending","source_damaged","output_invalid","review_required"].includes(j.status))){batchOverall=batchQueueProgress();if(!$("batchDialog").open)$("batchDialog").showModal();showBatchProgress();await syncPreviewVisible();return;}
   $("batchSettings").classList.remove("hide");$("batchProgress").classList.add("hide");$("batchTitle").textContent="批量转码设置";$("batchError").textContent="";
   $("batchStart").classList.remove("hide");$("batchStart").disabled=false;$("batchStart").textContent=batchJobs.length?(batchJobs.some(j=>["pending","cancelled","error"].includes(j.status))?"继续未完成项":"查看队列结果"):"开始转码";
-  $("batchCancel").textContent="取消";$("batchSaveRetry").classList.add("hide");$("batchRetry").classList.add("hide");$("batchNewQueue").classList.toggle("hide",!batchJobs.length);
+  $("batchPause").classList.add("hide");$("batchCancel").textContent="取消";$("batchSaveRetry").classList.add("hide");$("batchRetry").classList.add("hide");$("batchNewQueue").classList.toggle("hide",!batchJobs.length);
   if(!$("batchDialog").open)$("batchDialog").showModal();await syncPreviewVisible();await refreshBatchTiming(true);
 }
 async function prepareBatch(){
@@ -133,12 +133,40 @@ async function prepareBatch(){
 }
 function showBatchProgress(){const entering=!batchShowingProgress;batchShowingProgress=true;if(entering)$("batchProgress").scrollTop=0;$("batchSettings").classList.add("hide");$("batchProgress").classList.remove("hide");$("batchTitle").textContent="批量转码进度";$("batchStart").classList.add("hide");$("batchNewQueue").classList.add("hide");$("batchRetry").classList.add("hide");$("batchCancel").textContent="停止任务";setBatchProgressError("");paintBatchQueue();if(entering)$("batchJobTitle").focus();}
 const batchRows=new Map();
+// The app owns pause state, including for tasks submitted from the CLI.
+let batchRunState="", batchCanPause=false, batchPausePending=false, batchFrozenMs=0;
+function syncBatchRun(task){
+  batchRunState=task.state;
+  batchCanPause=!!task.can_pause;
+  batchFrozenMs=task.elapsed_ms||0;
+  batchStartedAt=performance.now()-batchFrozenMs;
+}
+$("batchPause").onclick=async()=>{
+  if(!busy||!batchCanPause||batchPausePending||batchCancelling||!agentTaskId)return;
+  const taskId=agentTaskId;
+  batchPausePending=true;
+  paintBatchQueue();
+  try{
+    await invoke("pause_batch",{taskId,paused:batchRunState!=="paused"});
+  }catch(e){
+    if(busy&&agentTaskId===taskId)setBatchProgressError(e);
+  }finally{
+    batchPausePending=false;
+    if(batchShowingProgress)paintBatchQueue();
+  }
+};
+
 function paintBatchQueue(){
   const counts={};for(const j of batchJobs)counts[j.status]=(counts[j.status]||0)+1;
   const view=batchQueueView(batchJobs,busy,batchSaving),running=batchJobs.filter(j=>j.status==="running"),active=running[0];
-  const elapsed=batchStartedAt?(performance.now()-batchStartedAt)/1000:0;
-  $("batchJobTitle").textContent=view.title;
-  $("batchJobCurrent").textContent=running.length>1?`同时处理 ${running.length} 个文件`:active?`第 ${active.index+1} / ${batchJobs.length} 个 · ${active.input.split(/[\\/]/).pop()} · ${batchStageLabel(active.stage)} · ${Math.floor(active.progress)}%`:busy&&batchSaving?"正在保存视频。":view.pending?"继续时将重新处理未完成的文件。":"每个视频单独保存。";
+  const paused=busy&&batchRunState==="paused",pausing=busy&&batchRunState==="pausing";
+  const pause=$("batchPause");
+  pause.classList.toggle("hide",!busy||!batchCanPause||batchSaving||!agentTaskId);
+  pause.textContent=paused?"继续":pausing?"正在暂停…":"暂停";
+  pause.disabled=pausing||batchCancelling||batchPausePending;
+  const elapsed=paused?batchFrozenMs/1000:batchStartedAt?(performance.now()-batchStartedAt)/1000:0;
+  $("batchJobTitle").textContent=batchCancelling&&busy?"正在停止…":paused?"已暂停":pausing?"正在暂停…":view.title;
+  $("batchJobCurrent").textContent=paused?"点击“继续”可从当前进度恢复转码。":running.length>1?`同时处理 ${running.length} 个文件`:active?`第 ${active.index+1} / ${batchJobs.length} 个 · ${active.input.split(/[\\/]/).pop()} · ${batchStageLabel(active.stage)} · ${Math.floor(active.progress)}%`:busy&&batchSaving?"正在保存视频。":view.pending?"继续时将重新处理未完成的文件。":"每个视频单独保存。";
   $("batchJobStats").textContent=view.summary+(batchStartedAt?` · 用时 ${fmtDur(elapsed)}`:"")+(busy?` · 总进度 ${Math.floor(batchOverall)}%`:"");
   $("batchMeter").classList.toggle("hide",!busy);$("batchMeter").firstElementChild.style.width=`${batchOverall}%`;$("batchMeter").setAttribute("aria-valuenow",batchOverall);
   const box=$("batchQueue"),keys=new Set();
@@ -155,7 +183,7 @@ function paintBatchQueue(){
     }
     item.job=j;const v=batchJobView(j);item.row.dataset.status=j.status;item.row.dataset.warning=String(v.warnings.length>0);
     item.name.textContent=`${j.index+1}. ${j.input.split(/[\\/]/).pop()}`;item.name.title=j.input.split(/[\\/]/).pop();
-    item.status.textContent=v.status+(j.status==="running"?` ${Math.floor(j.progress)}%`:"");
+    item.status.textContent=(paused&&j.status==="running"?"已暂停":v.status)+(j.status==="running"?` ${Math.floor(j.progress)}%`:"");
     item.message.textContent=v.message;item.message.classList.toggle("hide",!v.message);
     item.warning.textContent=v.warning;item.warning.classList.toggle("hide",!v.warning);
     item.summary.textContent="查看详情";
@@ -216,12 +244,12 @@ async function startBatch(retry=false){
     const firstError=batchSettings.continue_on_error?-1:batchJobs.findIndex(j=>indices.includes(j.index)&&j.status==="error");
     const jobs=batchJobs.filter((j,i)=>indices.includes(j.index)&&["pending"].includes(j.status)&&(firstError<0||i<firstError)).map(projectClone);
     if(!jobs.length){showBatchProgress();batchOverall=batchJobs.some(j=>["pending"].includes(j.status))?0:100;paintBatchQueue();updateProjectState();return;}
-    busy=true;batchCancelling=false;batchStartedAt=performance.now();batchOverall=0;showBatchProgress();render();updateProjectState();
+    batchCanPause=false;batchRunState="running";busy=true;batchCancelling=false;batchStartedAt=performance.now();batchOverall=0;showBatchProgress();render();updateProjectState();
     const sources=projectClone(batchInputs()),settings=projectClone(batchSettings);
     clearInterval(batchTimer);batchTimer=setInterval(paintBatchQueue,500);
     try{const result=await invoke("start_batch",{inputs:sources,settings,jobs,allJobs:projectClone(batchJobs),taskId:agentTaskId||null});for(const job of result){const at=batchJobs.findIndex(j=>j.index===job.index);if(at>=0)batchJobs[at]=job;}}
     catch(e){setBatchProgressError(e);for(const j of batchJobs)if(j.status==="running"){j.status="error";j.error=String(e);}}
-    finally{clearInterval(batchTimer);busy=false;batchCancelling=false;$("batchCancel").disabled=false;$("batchCancel").textContent="关闭";render();paintBatchQueue();updateProjectState();await flushRecovery();}
+    finally{clearInterval(batchTimer);batchTimer=0;busy=false;batchCancelling=false;$("batchCancel").disabled=false;$("batchCancel").textContent="关闭";render();paintBatchQueue();updateProjectState();await flushRecovery();}
   }catch(e){batchShowingProgress?setBatchProgressError(e):$("batchError").textContent=String(e);}
   finally{batchStarting=false;$("batchSettings").inert=false;}
 }
@@ -237,7 +265,7 @@ async function retryBatchSaves(index=null){
 }
 $("batchSaveRetry").onclick=()=>retryBatchSaves();
 listen("batch-progress",({payload:e})=>{if(!busy||appMode!=="transcode")return;const i=batchJobs.findIndex(j=>j.index===e.job.index);if(i>=0)batchJobs[i]=e.job;batchOverall=e.overall;paintBatchQueue();scheduleRecovery();});
-async function closeBatch(){if(batchSaving){$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止保存…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);}return;}if(busy){if(batchCancelling)return;batchCancelling=true;$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);batchCancelling=false;$("batchCancel").disabled=false;}return;}if(batchStarting||batchPlanning)return;$("batchDialog").close();if(typeof refreshAgentSources==="function")await refreshAgentSources();await syncPreviewVisible();updateProjectState();}
+async function closeBatch(){if(batchSaving){$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止保存…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);}return;}if(busy){if(batchCancelling)return;batchCancelling=true;paintBatchQueue();$("batchCancel").disabled=true;$("batchCancel").textContent="正在停止…";try{await invoke("cancel_merge");}catch(e){setBatchProgressError(e);batchCancelling=false;$("batchCancel").disabled=false;}return;}if(batchStarting||batchPlanning)return;$("batchDialog").close();if(typeof refreshAgentSources==="function")await refreshAgentSources();await syncPreviewVisible();updateProjectState();}
 $("batchStart").onclick=()=>startBatch();$("batchRetry").onclick=()=>startBatch(true);$("batchCancel").onclick=$("batchClose").onclick=closeBatch;
 $("batchDialog").addEventListener("cancel",e=>{e.preventDefault();closeBatch();});$("batchDialog").addEventListener("close",()=>syncPreviewVisible());
 $("batchNewQueue").onclick=()=>{if(batchJobs.some(j=>["save_error","cleanup_pending"].includes(j.status)))return;agentTaskId="";batchJobs=[];batchKey="";openBatchDialog();updateProjectState();};

@@ -58,6 +58,7 @@ Convert a single video or apply the same settings to several files and save each
 
 | Situation | What to do |
 | --- | --- |
+| You need a break | Pause all active conversions in the batch. Keep the app open and resume from the same position |
 | You stopped a batch | Completed files stay in place. Continue the queue to restart unfinished files from the beginning |
 | Some inputs are unsupported | Enable 跳过不支持的文件 to skip those files and review the reasons. Resolve permission or disk space problems before starting |
 | Encoding finished but saving failed | If the encoded file is still available, choose 重试保存 to save it without encoding again |
@@ -74,7 +75,7 @@ Use **Save Project (保存工程)** to keep the clip order, selected ranges, aud
 
 Requires **Apple Silicon and macOS 27.0 or later**. The interface is in Simplified Chinese. Open the DMG or extract the ZIP, then drag OpenJoinCut into Applications. The app includes FFmpeg and libmpv.
 
-Version **0.3.6** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
+Version **0.3.7** is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, check the source and checksum, then follow the [installation guide](docs/INSTALL.md).
 
 ## Run batches with an agent or script
 
@@ -89,6 +90,7 @@ CLI="/Applications/OpenJoinCut.app/Contents/MacOS/openjoincut-cli"
 ```
 
 - **Submit and track.** Use `check` to review the plan, `submit` to start a batch and `status` with the task ID to check progress and results. Reuse the request ID if you resend the same request.
+- **Pause and resume.** Use `pause --task <ID>` and `resume --task <ID>`. When polling `status --task <ID>`, treat `pausing` and `paused` as nonterminal states.
 - **Stop and continue.** Use `stop` to stop a batch and `continue` to process unfinished files.
 - **Retry.** Use `retry` for failed items. If encoding finished but saving failed, use `retry-save` to save the existing output.
 

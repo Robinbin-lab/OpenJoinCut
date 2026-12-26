@@ -14,6 +14,10 @@ function canShowAgentTask(task) {
 async function reflectAgentTask(task) {
   if(task.origin!=="cli") {
     agentTaskId=task.id;
+    if(busy && batchShowingProgress && !batchSaving){
+      syncBatchRun(task);
+      paintBatchQueue();
+    }
     return;
   }
   if(!canShowAgentTask(task)) return;
@@ -61,8 +65,8 @@ async function reflectAgentTask(task) {
       batchJobs=projectClone(t.jobs);
       batchKey=batchFingerprint();
       batchOverall=t.overall;
-      batchStartedAt=performance.now()-(t.elapsed_ms||0);
-      busy=t.state==="running";
+      syncBatchRun(t);
+      busy=["running","pausing","paused"].includes(t.state);
       if(busy && !batchTimer) batchTimer=setInterval(paintBatchQueue,500);
       if(!busy){clearInterval(batchTimer);batchTimer=0;}
       render();

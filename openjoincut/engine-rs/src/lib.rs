@@ -220,6 +220,7 @@ where
     use std::io::{BufRead, BufReader};
     use std::sync::mpsc;
 
+    if let Some(c)=cancel { c.checkpoint(); }
     if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(MergeError::Cancelled);
     }
@@ -267,6 +268,17 @@ where
         while let Ok(t) = rx.try_recv() {
             if total > 0.0 {
                 on_progress((t / total).clamp(0.0, 1.0));
+            }
+        }
+        #[cfg(target_os="macos")]
+        if let Some(token) = cancel.filter(|token| token.pause_requested()) {
+            match token.suspend_child(&mut child) {
+                Ok(Some(st)) => break st,
+                Ok(None) => {}
+                Err(e) => {
+                    token.cancel();
+                    return Err(MergeError::Spawn(format!("暂停或继续编码失败：{e}")));
+                }
             }
         }
         if !cancelled && cancel.is_some_and(|c| c.is_cancelled()) {

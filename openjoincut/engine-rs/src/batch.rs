@@ -311,14 +311,14 @@ where F:FnMut(Event){
     let context = BatchRun { ffmpeg, inputs, settings, hardware, cancel, destinations: Mutex::new(destinations) };
     if workers == 1 {
         for job in &mut jobs {
-            if cancel.is_cancelled() { break; }
+            let Some(_work) = cancel.enter() else { break };
             context.process(job, |j| report(j.clone()));
             report(job.clone());
             if stops_queue(job, settings) { break; }
         }
     } else {
         let queue = Mutex::new((jobs.iter_mut(), false));
-        let (sender, receiver) = mpsc::sync_channel(workers * 4);
+        let (sender, receiver) = mpsc::sync_channel(0);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 let sender = sender.clone();
@@ -331,6 +331,8 @@ where F:FnMut(Event){
                         state.0.next()
                     };
                     let Some(job) = job else { break };
+                    let Some(_work) = context.cancel.enter() else { break };
+                    if queue.lock().unwrap().1 { break; }
                     context.process(job, |j| { let _ = sender.send(j.clone()); });
                     if stops_queue(job, context.settings) {
                         queue.lock().unwrap().1 = true;
@@ -364,7 +366,7 @@ impl BatchRun<'_> {
         let Self { ffmpeg, inputs, settings, hardware, cancel, destinations } = self;
         let cancel = *cancel;
         let scope=crate::diagnostics::Scope::new(vec![j.input.clone()]);
-        let job_started=std::time::Instant::now();let mut repair_started=None;let mut processing_started=None;
+        let job_started=cancel.active_time();let mut repair_started=None;let mut processing_started=None;
         j.timings_ms.clear();
         j.status="running".into();j.error.clear();j.warnings.clear();j.diagnostics=None;j.progress=0.;j.repair_applied=false;j.stage="checking".into();emit(j);
         let mut direct_stage=None;
@@ -394,12 +396,14 @@ impl BatchRun<'_> {
             let processing_dir=if let Some(t)=transit.as_ref(){PathBuf::from(&t.record.root)}else{stage.as_ref().unwrap().directory().to_path_buf()};
             let report=timing(&info).map_err(io)?;j.timing_status=report.status.clone();j.timing_reason=report.reason.clone();
             check_timing(&report,settings).map_err(io)?;
+            cancel.checkpoint();
+            if cancel.is_cancelled(){return Err(MergeError::Cancelled);}
             let needs_repair=repair_enabled(settings) && report.status=="repairable";
             let repair_share=if needs_repair{0.25}else{0.};
             // Validate output settings before performing a potentially expensive repair.
             let mut prepared=prepare_transcode(&info,settings,hardware,&processing_path).map_err(io)?;
             if needs_repair {
-                repair_started=Some(std::time::Instant::now());j.stage="repairing".into();emit(j);
+                repair_started=Some(cancel.active_time());j.stage="repairing".into();emit(j);
                 let fixed=processing_dir.join("timing.mov").to_string_lossy().into_owned();
                 if let Some(t)=transit.as_mut(){t.local_output(&fixed)?;t.local_output(&processing_dir.join("compatible-video.mp4").to_string_lossy())?;}else if let Some(stage)=stage.as_mut(){stage.register_file("timing.mov")?;stage.register_file("compatible-video.mp4")?;}
                 let mut source=info.clone();if settings.audio_mode=="none"{source.audio=None;source.audio_index=None;}
@@ -413,7 +417,7 @@ impl BatchRun<'_> {
                     crate::compatibility::repair(ffmpeg,&source,&fixed,&processing_dir,&options,&mut on_repair)?
                 };
                 timing_repair=Some(diagnostics.clone());j.diagnostics.as_mut().unwrap().timing_repair=timing_repair.clone();
-                j.timings_ms.insert("repair".into(),repair_started.take().unwrap().elapsed().as_millis() as u64);
+                j.timings_ms.insert("repair".into(),cancel.active_time().saturating_sub(repair_started.take().unwrap()).as_millis() as u64);
                 if diagnostics["repaired_timestamp_files"].as_u64()!=Some(1) || diagnostics["requires_encoding"].as_bool()==Some(true){return Err(io("修复结果未通过无损检查，未开始转码"));}
                 if let Some(stage)=stage.as_mut(){stage.accept_written_file("timing.mov")?;stage.accept_written_file("compatible-video.mp4")?;}
                 let picture=info.picture_override.clone();
@@ -430,11 +434,11 @@ impl BatchRun<'_> {
             }
             let Transcode{args:a,mut expected}=prepared;
             expected.input_bytes=std::fs::metadata(&original_info.file).map(|m|m.len()).unwrap_or(0);
-            let encode_started=std::time::Instant::now();processing_started=Some(encode_started);j.stage="encoding".into();emit(j);
+            let encode_started=cancel.active_time();processing_started=Some(encode_started);j.stage="encoding".into();emit(j);
             j.diagnostics.as_mut().unwrap().process_input_origin=if needs_repair{"intermediate"}else{"original"}.into();
             let process=crate::run_ffmpeg_diagnostics(ffmpeg,&a,"独立转码",info.duration/settings.speed,Some(cancel),|p|{
                 let fraction=repair_share+(1.-repair_share)*p.clamp(0.,1.);
-                let elapsed=encode_started.elapsed();let media_total=info.duration/settings.speed;let done=media_total*p;let rate=done/elapsed.as_secs_f64().max(0.001);j.transfer=Some(crate::staging::Progress{stage:"encoding".into(),percent:p*100.,done,total:media_total,rate,remaining_seconds:if rate>0.{Some((media_total-done)/rate)}else{None},elapsed_ms:elapsed.as_millis() as u64,unit:"media_seconds".into(),recovery:j.transfer_recovery.clone()});
+                let elapsed=cancel.active_time().saturating_sub(encode_started);let media_total=info.duration/settings.speed;let done=media_total*p;let rate=done/elapsed.as_secs_f64().max(0.001);j.transfer=Some(crate::staging::Progress{stage:"encoding".into(),percent:p*100.,done,total:media_total,rate,remaining_seconds:if rate>0.{Some((media_total-done)/rate)}else{None},elapsed_ms:elapsed.as_millis() as u64,unit:"media_seconds".into(),recovery:j.transfer_recovery.clone()});
                 j.progress=(fraction*100.).clamp(0.,99.);emit(j);
             })?;
             j.diagnostics=Some(crate::diagnostics::TranscodeDiagnostics::started(process,source_container_frames));
@@ -449,7 +453,7 @@ impl BatchRun<'_> {
             if cancel.is_cancelled(){return Err(MergeError::Cancelled);}
             if let Some(stage)=stage.as_mut(){let name=Path::new(&processing_path).file_name().unwrap().to_string_lossy();stage.accept_written_file(&name)?;}
             let bytes=std::fs::metadata(&processing_path).map_err(|e|io(e.to_string()))?.len();
-            j.timings_ms.insert("processing".into(),encode_started.elapsed().as_millis() as u64);
+            j.timings_ms.insert("processing".into(),cancel.active_time().saturating_sub(encode_started).as_millis() as u64);
             if let Some(stage)=stage.as_mut(){
                 stage.retain()?;j.retained_output=processing_path;
                 finish_direct(ffmpeg,j,&expected,cancel,stage,|job|emit(job))
@@ -468,9 +472,9 @@ impl BatchRun<'_> {
         })();
         if let Err(e)=&result{if let Some(f)=e.input_failure(){j.diagnostics.get_or_insert_with(Default::default).input_failure=Some(f.clone());}}
         match result {Ok(bytes)=>{j.status=if ["cleanup_pending","source_damaged","output_invalid","review_required"].contains(&j.stage.as_str()){j.stage.as_str()}else{"done"}.into();j.output_bytes=bytes;j.progress=100.;if j.status=="done"{j.stage="done".into();}},Err(MergeError::Cancelled)=>{j.status=if j.retained_output.is_empty(){"cancelled"}else{"save_error"}.into();j.error=if j.status=="save_error"{"回传已停止，SSD 成片已保留，可仅重试回传保存"}else{"已取消，可从本文件开头重试"}.into();},Err(e)=>{j.status=if !j.retained_output.is_empty(){"save_error"}else if settings.collision=="skip" && e.to_string().contains("同名输出已存在"){"skipped"}else{"error"}.into();j.error=e.to_string();}}
-        if let Some(start)=repair_started{j.timings_ms.insert("repair".into(),start.elapsed().as_millis() as u64);}
-        if let Some(start)=processing_started{j.timings_ms.entry("processing".into()).or_insert(start.elapsed().as_millis() as u64);}
-        j.timings_ms.insert("total".into(),job_started.elapsed().as_millis() as u64);
+        if let Some(start)=repair_started{j.timings_ms.insert("repair".into(),cancel.active_time().saturating_sub(start).as_millis() as u64);}
+        if let Some(start)=processing_started{j.timings_ms.entry("processing".into()).or_insert(cancel.active_time().saturating_sub(start).as_millis() as u64);}
+        j.timings_ms.insert("total".into(),cancel.active_time().saturating_sub(job_started).as_millis() as u64);
         let d=j.diagnostics.get_or_insert_with(Default::default);d.stages=scope.report().runs;
         if ["error","cancelled"].contains(&j.status.as_str()) {d.failure_stage=Some(d.input_failure.as_ref().map(|f|f.stage.clone()).unwrap_or_else(||j.stage.clone()));d.failure_detail=Some(j.error.clone());d.execution_result=if j.status=="cancelled"{"cancelled"}else{"failed"}.into();}
         if let Some(d)=j.diagnostics.as_mut(){d.save_result=match j.status.as_str(){"done"|"cleanup_pending"=>"saved","save_error"=>"pending",_=>"withheld"}.into();}

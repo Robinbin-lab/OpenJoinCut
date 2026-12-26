@@ -1,3 +1,21 @@
+# OpenJoinCut 0.3.7 · Build 29
+
+## 批量转码支持暂停和继续
+
+- 在进度窗口点击「暂停」，同时暂停当前批次的 1～4 路转码。点击「继续」从原进度恢复。暂停期间不启动新文件，用时也暂停累计。
+- 正在保存的文件会先保存完毕。暂停时请保持应用运行。若选择「停止任务」，已完成的文件会保留，中断的文件下次从头转码。
+- Agent 和脚本可使用 `pause --task <ID>`、`resume --task <ID>`。查询 `status --task <ID>` 时，`pausing` 表示正在暂停，`paused` 表示已暂停，两者都属于未结束状态。
+
+适用于 Apple Silicon Mac，macOS 27.0 或更高版本。下载 DMG 或 ZIP 之一。应用使用本地签名，未经 Apple 公证。详见[安装指南](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md)。
+
+## Pause and resume batch conversion
+
+- Pause all active conversions in a batch (1–4 at a time) and resume from the same position. Elapsed time and queued files wait while paused.
+- Saves already in progress finish first. Keep the app open while paused. Stopping a batch keeps completed files and restarts interrupted files from the beginning when continued.
+- Use `pause --task <ID>` and `resume --task <ID>` from the CLI. When polling `status --task <ID>`, treat both `pausing` and `paused` as nonterminal states.
+
+Requires Apple Silicon and macOS 27.0 or later. Choose the DMG or ZIP. The app is ad-hoc signed and has not been notarized by Apple. See the [installation guide](https://github.com/Robinbin-lab/OpenJoinCut/blob/main/docs/INSTALL.md).
+
 # OpenJoinCut 0.3.6 · Build 28
 
 - **批量转码**　修复保留 16 条未完成或异常记录后无法提交新任务的问题。旧记录继续保留，新任务分别保存进度。重启后可按原任务编号继续。
